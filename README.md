@@ -299,3 +299,7 @@ The admin UI and API always require a password (see Configuration), but the gate
 - Never commit `.env`, `secret.key`, `*.db`, backups or exported images (all are in `.gitignore`). Use `.env.example` as the template.
 - Set `SG_ADMIN_PASSWORD` in any deployment reachable from a network; without it the UI and management API are open.
 - Back up `secret.key` (or keep `SG_SECRET_KEY` in your secret manager) together with the database.
+
+## License
+
+SmartGateway is released under the [Apache License 2.0](LICENSE).
