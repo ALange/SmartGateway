@@ -21,9 +21,9 @@ from pydantic import BaseModel
 
 from . import audit, config, crypto, proxy, retention, settings_store
 from .bodylimit import BodyLimit
-from .api import accounts as accounts_api, compression as compression_api, cost as cost_api, mcp_endpoints as mcp_endpoints_api, mcp_gateways as mcp_gateways_api, content_filters as content_filters_api, endpoints, gateways, insights as insights_api, maintenance as maintenance_api, settings as settings_api, stats, stress as stress_api, unified as unified_api
+from .api import accounts as accounts_api, admin_mcp as admin_mcp_api, compression as compression_api, cost as cost_api, mcp_endpoints as mcp_endpoints_api, mcp_gateways as mcp_gateways_api, content_filters as content_filters_api, endpoints, gateways, insights as insights_api, maintenance as maintenance_api, settings as settings_api, stats, stress as stress_api, unified as unified_api
 from .db import engine, init_db, session
-from .mcp import registry as mcp_registry, server as mcp_server
+from .mcp import admin_server as mcp_admin_server, registry as mcp_registry, server as mcp_server
 from .models import AdminSession, Endpoint, McpEndpoint
 from .router import health
 
@@ -215,7 +215,7 @@ CORS_ORIGINS = [o.strip() for o in os.environ.get("SG_CORS_ORIGINS", "").split("
 @app.middleware("http")
 async def guard(request: Request, call_next):
     p = request.url.path
-    is_gateway = p.startswith(("/gw/", "/v1/", "/unified/", "/mcp/"))
+    is_gateway = p.startswith(("/gw/", "/v1/", "/unified/", "/mcp/", "/mcp-admin"))
     if is_gateway and ip_rpm() and request.method != "OPTIONS" and _ip_limited(request.client.host if request.client else "?"):
         return JSONResponse({"error": {"message": "Too many requests from this address", "type": "rate_limit_exceeded", "code": 429}}, status_code=429, headers={"Retry-After": "30"})
     # CORS for the OpenAI-compatible surface only
@@ -397,6 +397,8 @@ app.include_router(unified_api.router)
 app.include_router(mcp_endpoints_api.router)
 app.include_router(mcp_gateways_api.router)
 app.include_router(mcp_server.router)
+app.include_router(mcp_admin_server.router)
+app.include_router(admin_mcp_api.router)
 app.include_router(proxy.router)
 
 if os.path.isdir(config.STATIC_DIR):
@@ -404,7 +406,7 @@ if os.path.isdir(config.STATIC_DIR):
 
     @app.get("/{full_path:path}")
     def spa(full_path: str):
-        if full_path.startswith(("api/", "gw/", "v1/", "unified/", "mcp/")):
+        if full_path.startswith(("api/", "gw/", "v1/", "unified/", "mcp/", "mcp-admin")):
             return JSONResponse({"error": "not found"}, status_code=404)
         # only files inside the static dir are served: resolve symlinks/".." and absolute paths first
         root = os.path.realpath(config.STATIC_DIR)

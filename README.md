@@ -169,6 +169,24 @@ added; all of them are stored encrypted, never shown again, and used by **Test c
 Not supported: stdio servers, OAuth login flows to upstream servers (use static headers/tokens), sampling, subscriptions and
 `listChanged` notifications.
 
+### Admin MCP server (agent control) - experimental
+
+> **Experimental.** The tool names, arguments and scopes may change between versions. Try it on a test setup before relying on it.
+
+An optional MCP server at `/mcp-admin` lets agents (Claude Code, Cursor, scripts) manage the gateway itself. It is **off by default**: switch it on in
+Settings → Security → *Agent control*, then create a key. Without a key nobody can connect, and the admin password is never used.
+
+- Tools: list/get/create/update/delete for **gateways**, **model endpoints** (add, rescan, edit a model, refresh voices), **MCP endpoints** and **MCP gateways**;
+  read and change the **unified endpoint**; read **stats**, the **request log** (metadata only) and MCP call stats. The tools call the same code as the web UI, so
+  validation is identical, and errors come back as readable text the agent can fix.
+- Key scopes: `read`, `write`, `delete`, `keys`. A new key can only read. `delete` tools also need `confirm` set to the item's name or slug. Creating and managing the
+  API keys of gateways needs the separate `keys` scope (a new key's value is returned to the agent once).
+- Secrets are never returned (upstream API keys and MCP header values are write-only), the internal unified/council gateways and the admin settings are out of reach, and
+  every change is written to the audit log as `mcp-admin:<key name>` (field names only).
+- Connect: `claude mcp add --transport http smartgateway-admin https://<host>/mcp-admin --header "Authorization: Bearer <key>"`.
+
+An agent that reads untrusted text can be steered into calling these tools, so keep keys read-only unless a task needs more, and expire them.
+
 ### Unified endpoint
 Gateways -> **Unified** tab exposes several gateways through one OpenAI-compatible URL, `/unified/v1`
 (`chat/completions`, `completions`, `embeddings`, `models`, plus the Anthropic `messages` and `responses` surfaces).

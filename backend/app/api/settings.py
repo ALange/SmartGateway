@@ -32,6 +32,7 @@ class SettingsIn(BaseModel):
     council_retention_days: Optional[int] = None
     mcp_retention_days: Optional[int] = None
     ip_rpm: Optional[int] = None                       # requests/minute per client IP on public gateway URLs; 0 = off, -1 = back to SG_IP_RPM
+    admin_mcp_enabled: Optional[bool] = None           # the /mcp-admin server for agents (off by default)
     password_hash_log_n: Optional[int] = None          # 14..16: scrypt cost for the UI-chosen admin password
 
 
@@ -54,7 +55,7 @@ def view() -> dict:
         "cache_fallback_memory": s["cache_fallback_memory"],
         **{k: s[k] for k in RETENTION_KEYS},
         "ip_rpm": s["ip_rpm"], "ip_rpm_env": int(os.environ.get("SG_IP_RPM", "0") or 0),
-        "password_hash_log_n": s["password_hash_log_n"], "password_source": config.PASSWORD_SOURCE,
+        "admin_mcp_enabled": bool(s["admin_mcp_enabled"]), "password_hash_log_n": s["password_hash_log_n"], "password_source": config.PASSWORD_SOURCE,
     }
 
 

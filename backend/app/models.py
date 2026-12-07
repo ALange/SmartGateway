@@ -338,3 +338,17 @@ class OAuthAccount(SQLModel, table=True):
     needs_login: bool = False                   # the refresh token is dead: sign in again
     last_refresh: Optional[float] = None
     last_error: Optional[str] = None
+
+
+class AdminMcpKey(SQLModel, table=True):
+    """A key for the admin MCP server (/mcp-admin): lets an agent manage gateways and endpoints within its scopes."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = ""
+    key_hash: str = Field(index=True)
+    key_prefix: str = ""
+    enabled: bool = True
+    scopes: list = Field(default_factory=lambda: ["read"], sa_column=Column(JSON))  # read | write | delete | keys
+    expires_at: Optional[float] = None
+    rpm_limit: Optional[int] = 60
+    created_at: float = Field(default_factory=time.time)
+    last_used: Optional[float] = None

@@ -5,6 +5,7 @@ import { fmt, PageHeader, Stat } from "../components/ui";
 import CompressionSettings from "../components/CompressionSettings";
 import Retention from "../components/Retention";
 import IpLimit from "../components/IpLimit";
+import AdminMcp from "../components/AdminMcp";
 import PasswordHashCost from "../components/PasswordHashCost";
 import AdminPassword from "../components/AdminPassword";
 import { Link } from "react-router-dom";
@@ -138,6 +139,7 @@ export default function Settings() {
         <AdminPassword />
         <IpLimit />
         <PasswordHashCost />
+        <AdminMcp />
         <p className="mt-4 text-sm text-[#8e8e9a]">Who changed what in the admin interface: <Link to="/logs?tab=audit" className="text-[#a79cff] hover:underline">view the audit log →</Link></p>
       </>}
     </div>

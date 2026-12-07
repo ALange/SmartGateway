@@ -83,6 +83,8 @@ This is the intended security model, so you can tell a bug from a design choice:
 - gateway and MCP API keys are stored only as hashes and shown once; upstream API keys and MCP headers are encrypted at rest
   (back up `secret.key` / `SG_SECRET_KEY` with the database);
 - failed logins are rate-limited, request bodies are size-limited, and public error messages on the gateway endpoints are generic;
+- the optional, **experimental** admin MCP server (`/mcp-admin`, for agents) is off by default, closed until a key exists, uses its own hashed keys with scopes (never the admin
+  password), never returns secrets, requires a typed confirmation for deletes and audits every change;
 - the container runs as a non-root user and the Python dependencies are pinned (`backend/requirements.txt`).
 
 A deployment checklist lives in the README (*Exposing it to the internet*). Each deployment is still the operator's responsibility:

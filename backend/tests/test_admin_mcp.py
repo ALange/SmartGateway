@@ -1,0 +1,303 @@
+"""The admin MCP server (/mcp-admin): off by default, own scoped keys, tools that manage gateways and endpoints through the same code as the admin API."""
+import json
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import Session, select
+
+from app import db, discovery
+from app.main import app
+from app.mcp import admin_server, client as mcp_client, registry
+from app.models import AdminMcpKey, AuditEvent
+from test_mcp import FakeServer, tool as mcp_tool
+
+
+@pytest.fixture(scope="module")
+def client():
+    db.init_db()
+    c = TestClient(app)
+    yield c
+    c.put("/api/settings", json={"admin_mcp_enabled": False})
+    with Session(db.engine) as s:
+        for k in s.exec(select(AdminMcpKey)).all():
+            s.delete(k)
+        s.commit()
+
+
+@pytest.fixture(autouse=True)
+def fresh_limits():
+    admin_server._fails.clear()
+    admin_server._rpm.clear()
+
+
+def uniq(p):
+    return f"{p}-{time.time_ns()}"
+
+
+def make_key(client, scopes=("read",), **kw):
+    r = client.post("/api/mcp-admin-keys", json={"name": uniq("k"), "scopes": list(scopes), **kw})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def rpc(client, key, method, params=None, id_=1):
+    r = client.post("/mcp-admin", json={"jsonrpc": "2.0", "id": id_, "method": method, **({"params": params} if params is not None else {})},
+                    headers={"Authorization": f"Bearer {key}"} if key else {})
+    return r
+
+
+def call(client, key, tool_name, /, **args):
+    """-> (isError, parsed JSON or text)"""
+    body = rpc(client, key, "tools/call", {"name": tool_name, "arguments": args}).json()
+    res = body["result"]
+    text = res["content"][0]["text"]
+    try:
+        return res["isError"], json.loads(text)
+    except ValueError:
+        return res["isError"], text
+
+
+@pytest.fixture
+def enabled(client):
+    client.put("/api/settings", json={"admin_mcp_enabled": True})
+    yield
+    client.put("/api/settings", json={"admin_mcp_enabled": False})
+
+
+def fake_network(monkeypatch, models):
+    async def ping(base, key):
+        return True, None
+
+    async def fetch(client, base, key):
+        return [{"id": m} for m in models]
+
+    async def slot(base, key):
+        return "none"
+    monkeypatch.setattr(discovery, "ping", ping)
+    monkeypatch.setattr(discovery, "fetch_models", fetch)
+    monkeypatch.setattr(discovery, "detect_slot_source", slot)
+
+
+# ------------------------------------------------------------------ access
+def test_off_by_default_and_closed_without_keys(client):
+    assert client.get("/api/settings").json()["admin_mcp_enabled"] is False
+    k = make_key(client)
+    assert rpc(client, k["key"], "ping").status_code == 404           # disabled: the URL does not exist
+    client.put("/api/settings", json={"admin_mcp_enabled": True})
+    try:
+        assert rpc(client, k["key"], "ping").status_code == 200
+        assert rpc(client, None, "ping").status_code == 401
+        assert rpc(client, "sga-wrong", "ping").status_code == 401
+        client.patch(f"/api/mcp-admin-keys/{k['id']}", json={"name": k["name"], "scopes": ["read"], "enabled": False})
+        assert rpc(client, k["key"], "ping").status_code == 401        # disabled key
+        client.patch(f"/api/mcp-admin-keys/{k['id']}", json={"name": k["name"], "scopes": ["read"], "expires_at": time.time() - 5})
+        assert rpc(client, k["key"], "ping").status_code == 401        # expired key
+        client.delete(f"/api/mcp-admin-keys/{k['id']}")
+        with Session(db.engine) as s:
+            for x in s.exec(select(AdminMcpKey)).all():
+                s.delete(x)
+            s.commit()
+        assert rpc(client, k["key"], "ping").status_code == 401        # no keys at all: closed, never open
+    finally:
+        client.put("/api/settings", json={"admin_mcp_enabled": False})
+
+
+def test_key_api_validation_and_no_secret_in_listing(client):
+    assert client.post("/api/mcp-admin-keys", json={"name": "", "scopes": ["read"]}).status_code == 400
+    assert client.post("/api/mcp-admin-keys", json={"name": "x", "scopes": ["root"]}).status_code == 400
+    assert client.post("/api/mcp-admin-keys", json={"name": "x", "scopes": []}).status_code == 400
+    k = make_key(client, ("write", "read"))
+    assert k["key"].startswith("sga-") and k["scopes"] == ["read", "write"]
+    listed = client.get("/api/mcp-admin-keys").json()
+    assert all("key" not in x and "key_hash" not in x for x in listed)
+    client.delete(f"/api/mcp-admin-keys/{k['id']}")
+
+
+def test_failed_attempts_lock_the_client(client, enabled):
+    k = make_key(client)
+    for _ in range(admin_server.MAX_FAILS):
+        assert rpc(client, "sga-bad", "ping").status_code == 401
+    assert rpc(client, k["key"], "ping").status_code == 429
+    client.delete(f"/api/mcp-admin-keys/{k['id']}")
+
+
+def test_initialize_and_tools_follow_the_scopes(client, enabled):
+    ro, rw, full = make_key(client), make_key(client, ("read", "write")), make_key(client, ("read", "write", "delete", "keys"))
+    assert rpc(client, ro["key"], "initialize", {"protocolVersion": "2025-06-18"}).json()["result"]["serverInfo"]["name"] == "SmartGateway admin"
+    names = lambda k: {t["name"] for t in rpc(client, k["key"], "tools/list").json()["result"]["tools"]}  # noqa: E731
+    r_, w_, f_ = names(ro), names(rw), names(full)
+    assert "list_gateways" in r_ and "create_gateway" not in r_ and "delete_gateway" not in r_ and "create_gateway_key" not in r_
+    assert "create_gateway" in w_ and "delete_gateway" not in w_ and "create_gateway_key" not in w_
+    assert {"delete_gateway", "create_gateway_key", "delete_endpoint", "delete_mcp_gateway"} <= f_
+    err, msg = call(client, ro["key"], "create_gateway", name="nope")
+    assert err and "no 'write' scope" in msg                                   # out of scope: refused with a readable message
+    assert rpc(client, ro["key"], "tools/call", {"name": "nonexistent"}).json()["error"]["code"] == -32602
+    tl = {t["name"]: t for t in rpc(client, full["key"], "tools/list").json()["result"]["tools"]}
+    assert tl["list_gateways"]["annotations"]["readOnlyHint"] is True and tl["delete_gateway"]["annotations"]["destructiveHint"] is True
+    for k in (ro, rw, full):
+        client.delete(f"/api/mcp-admin-keys/{k['id']}")
+
+
+def test_rate_limit_and_batch(client, enabled):
+    k = make_key(client, rpm_limit=3)
+    for _ in range(3):
+        assert "error" not in rpc(client, k["key"], "tools/list").json()
+    assert rpc(client, k["key"], "tools/list").json()["error"]["message"].startswith("Rate limit")
+    k2 = make_key(client)
+    batch = [{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in range(3)]
+    assert len(client.post("/mcp-admin", json=batch, headers={"Authorization": f"Bearer {k2['key']}"}).json()) == 3
+    assert client.post("/mcp-admin", json=[], headers={"Authorization": f"Bearer {k2['key']}"}).status_code == 400
+    for x in (k, k2):
+        client.delete(f"/api/mcp-admin-keys/{x['id']}")
+
+
+# ------------------------------------------------------------------ gateways + model endpoints
+def test_endpoint_and_gateway_lifecycle(client, enabled, monkeypatch):
+    fake_network(monkeypatch, ["chat-a", "chat-b"])
+    key = make_key(client, ("read", "write", "delete"))["key"]
+    err, ep = call(client, key, "add_endpoint", name=uniq("ep"), base_url="http://up-x/v1", api_key="sk-super-secret", probe=False)
+    assert not err and ep["api_key"] is True and "sk-super-secret" not in json.dumps(ep)
+    model_ids = [m["id"] for m in ep["models"]]
+    assert len(model_ids) == 2
+    assert "sk-super-secret" not in json.dumps(call(client, key, "list_endpoints")[1]) + json.dumps(call(client, key, "get_endpoint", id=ep["id"])[1])
+
+    slug = uniq("agent-gw")
+    models = [{"public_name": "smart", "aliases": ["gpt-x"], "members": [{"model_id": model_ids[0]}]}, {"public_name": "other", "members": [{"model_id": model_ids[1]}]}]
+    err, gw = call(client, key, "create_gateway", name="Agent GW", slug=slug, models=models)
+    assert not err and gw["slug"] == slug and [m["public_name"] for m in gw["models"]] == ["smart", "other"]
+    assert call(client, key, "create_gateway", name="Agent GW", slug=slug, models=models)[0] is True      # duplicate slug: the API's own message
+    bad = call(client, key, "create_gateway", name="x", strategy="nope")
+    assert bad[0] and "strategy" in bad[1]
+    assert call(client, key, "create_gateway", name="x", models="not a list")[0] is True                      # argument validation, not a crash
+
+    # a partial update changes only what was sent; the models stay
+    err, up = call(client, key, "update_gateway", id=gw["id"], name="Renamed", max_retries=5)
+    assert not err and up["name"] == "Renamed" and up["max_retries"] == 5
+    assert [m["public_name"] for m in up["models"]] == ["smart", "other"] and up["models"][0]["aliases"] == ["gpt-x"] and len(up["models"][0]["members"]) == 1
+    models[0]["cache_enabled"] = True
+    err, up = call(client, key, "update_gateway", id=gw["id"], models=models[:1])                            # `models` replaces the list
+    assert not err and [m["public_name"] for m in up["models"]] == ["smart"] and up["models"][0]["cache_enabled"] is True
+
+    # the same data is what the admin API and the UI see
+    assert client.get(f"/api/gateways/{gw['id']}").json()["name"] == "Renamed"
+    assert call(client, key, "get_gateway", id=gw["id"])[1]["slug"] == slug
+
+    # model changes
+    err, m = call(client, key, "update_model", model_id=model_ids[0], max_slots=7)
+    assert not err and m["max_slots"] == 7
+    err, again = call(client, key, "rescan_endpoint", id=ep["id"], probe=False)
+    assert not err and len(again["models"]) == 2
+
+    # deletes need the scope AND the exact name
+    assert call(client, key, "delete_gateway", id=gw["id"])[0] is True
+    err, msg = call(client, key, "delete_gateway", id=gw["id"], confirm="wrong")
+    assert err and "not confirmed" in msg and client.get(f"/api/gateways/{gw['id']}").status_code == 200
+    assert call(client, key, "delete_gateway", id=gw["id"], confirm=slug)[0] is False
+    assert client.get(f"/api/gateways/{gw['id']}").status_code == 404
+    assert call(client, key, "delete_endpoint", id=ep["id"], confirm="wrong")[0] is True
+    assert call(client, key, "delete_endpoint", id=ep["id"], confirm=ep["name"])[0] is False
+    assert all(e["id"] != ep["id"] for e in client.get("/api/endpoints").json())
+
+
+def test_hidden_gateways_are_not_reachable(client, enabled):
+    from app import unified
+    unified.sync_models([])   # make sure it can exist without models
+    with Session(db.engine) as s:
+        from app.models import Gateway
+        gw = Gateway(slug=unified.INTERNAL_SLUG, name="Unified models", strategy="least_busy") if not unified.internal_gateway(s) else unified.internal_gateway(s)
+        s.add(gw)
+        s.commit()
+        s.refresh(gw)
+        gid = gw.id
+    key = make_key(client, ("read", "write", "delete", "keys"))["key"]
+    assert all(g["slug"] != unified.INTERNAL_SLUG for g in call(client, key, "list_gateways")[1])
+    for name, args in (("get_gateway", {"id": gid}), ("update_gateway", {"id": gid, "name": "x"}), ("delete_gateway", {"id": gid, "confirm": unified.INTERNAL_SLUG}),
+                       ("create_gateway_key", {"gateway_id": gid, "name": "k"}), ("list_gateway_keys", {"gateway_id": gid})):
+        err, msg = call(client, key, name, **args)
+        assert err and "not found" in msg, name
+
+
+def test_gateway_keys_need_the_keys_scope_and_show_plaintext_once(client, enabled, monkeypatch):
+    fake_network(monkeypatch, ["m1"])
+    key = make_key(client, ("read", "write", "delete", "keys"))["key"]
+    weak = make_key(client, ("read", "write", "delete"))["key"]
+    ep = call(client, key, "add_endpoint", name=uniq("ep"), base_url="http://up-k/v1", probe=False)[1]
+    gw = call(client, key, "create_gateway", name="K GW", slug=uniq("kgw"), models=[{"public_name": "m", "members": [{"model_id": ep["models"][0]["id"]}]}])[1]
+    assert call(client, weak, "create_gateway_key", gateway_id=gw["id"], name="n")[0] is True
+    err, made = call(client, key, "create_gateway_key", gateway_id=gw["id"], name="ci", rpm_limit=30, allowed_models=["m"])
+    assert not err and made["key"].startswith("sg-") and made["rpm_limit"] == 30
+    listed = call(client, key, "list_gateway_keys", gateway_id=gw["id"])[1]
+    assert len(listed) == 1 and made["key"] not in json.dumps(listed) and "key_hash" not in listed[0]
+    err, up = call(client, key, "update_gateway_key", key_id=made["id"], rpm_limit=10)
+    assert not err and up["rpm_limit"] == 10 and up["allowed_models"] == ["m"] and up["name"] == "ci"      # omitted fields keep their value
+    assert call(client, key, "delete_gateway_key", key_id=made["id"], confirm="x")[0] is True
+    assert call(client, key, "delete_gateway_key", key_id=made["id"], confirm="ci")[0] is False
+    call(client, key, "delete_gateway", id=gw["id"], confirm=gw["slug"])
+    call(client, key, "delete_endpoint", id=ep["id"], confirm=ep["name"])
+
+
+# ------------------------------------------------------------------ MCP endpoints and gateways
+def test_mcp_endpoint_and_gateway_lifecycle(client, enabled, monkeypatch):
+    fake = FakeServer({"search": mcp_tool("search")})
+    http = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: fake(r)))
+    monkeypatch.setattr(mcp_client, "get_http", lambda: http)
+    registry._sessions.clear()
+    key = make_key(client, ("read", "write", "delete", "keys"))["key"]
+    err, ep = call(client, key, "add_mcp_endpoint", name=uniq("mep"), url="http://alpha.test/mcp", headers={"Authorization": "Bearer top-secret-token"})
+    assert not err and ep["header_names"] == ["Authorization"] and "top-secret-token" not in json.dumps(ep)
+    assert "top-secret-token" not in json.dumps(call(client, key, "list_mcp_endpoints")[1]) + json.dumps(call(client, key, "get_mcp_endpoint", id=ep["id"])[1])
+    assert any(i["name"] == "search" for i in call(client, key, "get_mcp_endpoint", id=ep["id"])[1]["items"])
+    err, up = call(client, key, "update_mcp_endpoint", id=ep["id"], name="renamed", headers={"Authorization": ""})
+    assert not err and up["name"] == "renamed" and fake.requests[-1][1]["authorization"] == "Bearer top-secret-token"
+    assert call(client, key, "rescan_mcp_endpoint", id=ep["id"])[0] is False
+
+    slug = uniq("mgw")
+    err, gw = call(client, key, "create_mcp_gateway", name="Agent MCP", slug=slug, members=[{"endpoint_id": ep["id"], "prefix": "a"}])
+    assert not err and gw["slug"] == slug and len(gw["members"]) == 1
+    err, up = call(client, key, "update_mcp_gateway", id=gw["id"], description="hello")
+    assert not err and up["description"] == "hello" and len(up["members"]) == 1 and up["members"][0]["prefix"] == "a"   # members kept
+    err, got = call(client, key, "get_mcp_gateway", id=gw["id"])
+    assert not err and "catalog" in got
+    err, made = call(client, key, "create_mcp_gateway_key", gateway_id=gw["id"], name="agent")
+    assert not err and made["key"].startswith("sgm-") and made["key"] not in json.dumps(call(client, key, "list_mcp_gateway_keys", gateway_id=gw["id"])[1])
+    assert call(client, key, "delete_mcp_endpoint", id=ep["id"], confirm="renamed")[0] is True                 # used by a gateway: refused without force
+    assert call(client, key, "delete_mcp_gateway", id=gw["id"], confirm="bad")[0] is True
+    assert call(client, key, "delete_mcp_gateway", id=gw["id"], confirm=slug)[0] is False
+    assert call(client, key, "delete_mcp_endpoint", id=ep["id"], confirm="renamed")[0] is False
+
+
+# ------------------------------------------------------------------ unified, stats, audit
+def test_unified_stats_and_requests(client, enabled, monkeypatch):
+    fake_network(monkeypatch, ["u1"])
+    key = make_key(client, ("read", "write", "delete"))["key"]
+    ep = call(client, key, "add_endpoint", name=uniq("ep"), base_url="http://up-u/v1", probe=False)[1]
+    gw = call(client, key, "create_gateway", name=uniq("UGW"), models=[{"public_name": "chat", "members": [{"model_id": ep["models"][0]["id"]}]}])[1]
+    err, v = call(client, key, "update_unified", enabled=True, gateways=[{"id": gw["id"], "aliases": ["agent-alias"]}])
+    assert not err and v["enabled"] is True and "agent-alias" in v["model_names"]
+    assert "agent-alias" in call(client, key, "get_unified")[1]["model_names"]
+    assert call(client, key, "update_unified", gateways=[{"id": 999999}])[0] is True
+    call(client, key, "update_unified", enabled=False, gateways=[])
+    assert isinstance(call(client, key, "get_stats", minutes=5)[1], dict)
+    err, rows = call(client, key, "list_requests", limit=5)
+    assert not err and isinstance(rows, list) and all("prompt" not in r and "messages" not in r for r in rows)
+    assert "capabilities" in call(client, key, "list_capabilities")[1]
+    call(client, key, "delete_gateway", id=gw["id"], confirm=gw["slug"])
+    call(client, key, "delete_endpoint", id=ep["id"], confirm=ep["name"])
+
+
+def test_changes_are_audited_reads_are_not(client, enabled, monkeypatch):
+    fake_network(monkeypatch, ["a1"])
+    k = make_key(client, ("read", "write", "delete"))
+    with Session(db.engine) as s:
+        before = len(s.exec(select(AuditEvent)).all())
+    call(client, k["key"], "list_gateways")
+    with Session(db.engine) as s:
+        assert len(s.exec(select(AuditEvent)).all()) == before            # a read leaves no audit row
+    ep = call(client, k["key"], "add_endpoint", name=uniq("ep"), base_url="http://up-a/v1", api_key="sk-audit-secret", probe=False)[1]
+    call(client, k["key"], "delete_endpoint", id=ep["id"], confirm=ep["name"])
+    with Session(db.engine) as s:
+        rows = [r for r in s.exec(select(AuditEvent).order_by(AuditEvent.id)).all() if r.actor == f"mcp-admin:{k['name']}"]
+    assert [r.action for r in rows] == ["add endpoint", "delete endpoint"]
+    assert rows[0].fields and "api_key" in rows[0].fields and "sk-audit-secret" not in json.dumps([r.model_dump() for r in rows])   # field names only, never values
