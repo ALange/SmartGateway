@@ -158,12 +158,15 @@ def _int(v):
 def extract_context(item: dict, props: Optional[dict] = None) -> Optional[int]:
     """Context window from the many places OpenAI-compatible servers report it.
     Prefers the configured/runtime context (n_ctx) over the model's trained maximum."""
-    meta = item.get("meta") or {}
-    status_args = (item.get("status") or {}).get("args") or []
+    obj = lambda v: v if isinstance(v, dict) else {}   # noqa: E731 - a catalog may send these as text (OpenCode lists "status": "beta"), which is not a place to read settings from
+    meta = obj(item.get("meta"))
+    status_args = obj(item.get("status")).get("args") or []
+    if not isinstance(status_args, list):
+        status_args = []
     candidates = [
         meta.get("n_ctx"), item.get("n_ctx"), item.get("max_model_len"), item.get("context_length"),
         item.get("context_window"), item.get("max_context_length"), item.get("max_seq_len"),
-        (item.get("top_provider") or {}).get("context_length"),
+        obj(item.get("top_provider")).get("context_length"),
         meta.get("n_ctx_train"), meta.get("context_length"),
         (item.get("limit") or {}).get("context") if isinstance(item.get("limit"), dict) else None,   # OpenCode: the real window; limit.input only caps the prompt
         (item.get("limit") or {}).get("input") if isinstance(item.get("limit"), dict) else None,
@@ -318,7 +321,7 @@ async def discover(base_url: str, api_key: Optional[str], probe: bool = True, pr
 
             add(heuristics_from_name(mid), "name")
             add(caps_from_metadata(it), "metadata")
-            meta = it.get("meta") or {}
+            meta = it.get("meta") if isinstance(it.get("meta"), dict) else {}
             dm.context_length = extract_context(it, props)
             if props:
                 mods = (props.get("modalities") or {})

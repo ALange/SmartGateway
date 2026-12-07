@@ -54,6 +54,22 @@ def test_context_uses_the_real_window():
     assert discovery.extract_context({"limit": "bogus"}) is None
 
 
+def test_context_ignores_text_where_an_object_was_expected():
+    # the OpenCode catalog now lists "status": "beta" for some models; that crashed the price refresh ("'str' object has no attribute 'get'")
+    assert discovery.extract_context({"status": "beta", "limit": {"context": 128000}}) == 128000
+    assert discovery.extract_context({"status": "beta", "meta": "x", "top_provider": "y", "context_length": 4096}) == 4096
+    assert discovery.extract_context({"status": {"args": "not-a-list"}, "n_ctx": 2048}) == 2048
+    assert discovery.extract_context({"status": {"args": ["-c", "8192"]}}) == 8192   # llama-server router status still works
+
+
+def test_catalog_with_a_beta_status_still_discovers(monkeypatch):
+    async def fake_fetch(client, base, key):
+        return [{"id": "new-model", "status": "beta", "limit": {"context": 64000}, "cost": {"text": {"input": {"price": 0.5}, "output": {"price": 1}}}}]
+    monkeypatch.setattr(discovery, "fetch_models", fake_fetch)
+    found = asyncio.run(discovery.discover("https://opencode.ai/inference/go/v1", "key", probe=False))
+    assert [(d.upstream_id, d.context_length) for d in found] == [("new-model", 64000)]
+
+
 def test_discover_never_probes_hosted_catalogs(monkeypatch):
     async def fake_fetch(client, base, key):
         return [dict(x) for x in fixture("go")]
