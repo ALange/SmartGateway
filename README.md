@@ -178,11 +178,17 @@ Settings → Security → *Agent control*, then create a key. Without a key nobo
 
 - Tools: list/get/create/update/delete for **gateways**, **model endpoints** (add, rescan, edit a model, refresh voices), **MCP endpoints** and **MCP gateways**;
   read and change the **unified endpoint**; read **stats**, the **request log** (metadata only), MCP call stats and the audit log; run **tests**
-  (a small request through a gateway, an endpoint health check). The tools call the same code as the web UI, so
+  (a small request through a gateway, an endpoint health check); `get_overview` gives an agent the whole picture in one call. It also serves a built-in guide
+  (MCP resources `smartgateway://guide/...` and prompts such as `setup_failover_gateway`). The tools call the same code as the web UI, so
   validation is identical, and errors come back as readable text the agent can fix.
-- Key scopes: `read`, `write`, `delete`, `keys`, `logs`, `test`, `unified-keys`. A new key can only read. `delete` tools also need `confirm` set to the item's name or slug.
+- Key scopes: `read`, `write`, `delete`, `keys`, `logs`, `test`, `unified-keys`, `settings`, `filters`. A new key can only read. `delete` tools also need `confirm` set to the item's name or slug.
   `keys` covers the API keys of gateways and `unified-keys` those of the unified endpoint (a new key's value is returned to the agent once; deleting a key also needs
   `delete`). `logs` is separate from `read`, so an agent can manage configuration without seeing traffic. `test` runs real requests, so it uses upstream quota.
+  `settings` covers cache, retention and the per-IP limit (never Redis or credentials); `filters` covers the content filter library, and changing a model's guardrails
+  through `update_gateway` needs it too, so protection cannot be weakened with plain `write`.
+- Guard rails for agents: a key can be **limited to some gateways** (slugs or patterns like `team-*`; it then cannot use global tools such as settings, the unified
+  endpoint or the audit log); write and delete tools for gateways accept **`dry_run`** to preview the change; `update_gateway` and `update_mcp_gateway` need the
+  **`if_revision`** from the last read, so a change made in the UI meanwhile is never overwritten.
 - Secrets are never returned (upstream API keys and MCP header values are write-only), the internal unified/council gateways and the admin settings are out of reach, and
   every change is written to the audit log as `mcp-admin:<key name>` (field names only).
 - Connect: `claude mcp add --transport http smartgateway-admin https://<host>/mcp-admin --header "Authorization: Bearer <key>"`.

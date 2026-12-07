@@ -10,14 +10,16 @@ const SCOPES: [string, string][] = [
   ["keys", "Keys: create and manage the API keys of gateways (a new key's value is returned to the agent once)"],
   ["logs", "Logs: read stats, the request log (metadata only), MCP call stats and the audit log"],
   ["test", "Test: send a small test request through a gateway and check endpoints (uses upstream quota)"],
+  ["settings", "Settings: read and change cache, retention and per-IP limit settings, clear the cache"],
+  ["filters", "Filters: manage content filters and groups, and change a gateway model's guardrails"],
   ["unified-keys", "Unified keys: create and list the API keys of the unified endpoint (a new key's value is returned once; deleting also needs the delete scope)"],
 ];
 
 function KeyForm({ init, onClose, onDone }: { init?: any; onClose: () => void; onDone: (created?: any) => void }) {
-  const [f, setF] = useState<any>({ name: init?.name || "", scopes: init?.scopes || ["read"], rpm_limit: init?.rpm_limit ?? 60, expires_days: "" });
+  const [f, setF] = useState<any>({ name: init?.name || "", scopes: init?.scopes || ["read"], rpm_limit: init?.rpm_limit ?? 60, expires_days: "", gateways: (init?.allowed_gateways || []).join(", ") });
   const [err, setErr] = useState("");
   const save = async () => {
-    const body = { name: f.name, scopes: f.scopes, enabled: init?.enabled ?? true, rpm_limit: f.rpm_limit === "" ? null : +f.rpm_limit,
+    const body = { name: f.name, scopes: f.scopes, enabled: init?.enabled ?? true, rpm_limit: f.rpm_limit === "" ? null : +f.rpm_limit, allowed_gateways: f.gateways.split(",").map((x: string) => x.trim()).filter(Boolean),
       expires_at: f.expires_days ? Date.now() / 1000 + +f.expires_days * 86400 : init?.expires_at ?? null };
     try {
       const r = init ? await api(`/api/mcp-admin-keys/${init.id}`, { method: "PATCH", json: body }) : await api("/api/mcp-admin-keys", { method: "POST", json: body });
@@ -36,6 +38,8 @@ function KeyForm({ init, onClose, onDone }: { init?: any; onClose: () => void; o
           <div><label className="lbl">Requests / minute</label><input type="number" min={1} className="input" value={f.rpm_limit} onChange={(e) => setF({ ...f, rpm_limit: e.target.value })} /></div>
           <div><label className="lbl">Expires in (days)</label><input type="number" min={1} className="input" placeholder={init?.expires_at ? "keep current" : "never"} value={f.expires_days} onChange={(e) => setF({ ...f, expires_days: e.target.value })} /></div>
         </div>
+        <div><label className="lbl">Allowed gateways <span className="normal-case text-[#787884]">(empty = all)</span></label><input className="input mono" value={f.gateways} onChange={(e) => setF({ ...f, gateways: e.target.value })} placeholder="e.g. team-a-*, support-bot" />
+          <p className="mt-1 text-xs text-[#787884]">Slugs or patterns with *. The key can only see and change matching gateways (and MCP gateways) and cannot use the global tools (unified endpoint, settings, audit log).</p></div>
         {err && <div className="rounded-md border border-red-400/30 bg-red-400/10 p-2.5 text-sm text-red-300">{err}</div>}
         <div className="flex justify-end gap-2"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!f.name || !f.scopes.length} onClick={save}>{init ? "Save" : "Create key"}</button></div>
       </div>
@@ -74,7 +78,7 @@ export default function AdminMcp() {
           <tr key={k.id} className="border-t border-white/5">
             <td className="py-2.5 pr-3 font-medium">{k.name}</td><td className="mono pr-3 text-xs text-[#8e8e9a]">{k.key_prefix}</td>
             <td className="pr-3">{(k.scopes || []).map((s: string) => <span key={s} className="chip mr-1" style={s === "read" ? undefined : { color: "#d1a553", background: "#d1a5531f" }}>{s}</span>)}</td>
-            <td className="pr-3 text-xs text-[#8e8e9a]">{[k.rpm_limit && `${k.rpm_limit} rpm`, k.expires_at && `expires ${new Date(k.expires_at * 1000).toLocaleDateString()}`, k.last_used && `used ${new Date(k.last_used * 1000).toLocaleString()}`].filter(Boolean).join(" · ")}</td>
+            <td className="pr-3 text-xs text-[#8e8e9a]">{[k.allowed_gateways?.length && `gateways: ${k.allowed_gateways.join(", ")}`, k.rpm_limit && `${k.rpm_limit} rpm`, k.expires_at && `expires ${new Date(k.expires_at * 1000).toLocaleDateString()}`, k.last_used && `used ${new Date(k.last_used * 1000).toLocaleString()}`].filter(Boolean).join(" · ")}</td>
             <td className="pr-3"><input type="checkbox" checked={k.enabled} onChange={() => toggle(k)} title="Enabled" /></td>
             <td className="text-right"><button className="btn !p-1.5" onClick={() => setForm(k)}><Pencil size={14} /></button> <button className="btn danger !p-1.5" onClick={() => del(k)}><Trash2 size={14} /></button></td>
           </tr>))}</tbody></table>)}

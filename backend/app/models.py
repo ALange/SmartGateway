@@ -347,7 +347,8 @@ class AdminMcpKey(SQLModel, table=True):
     key_hash: str = Field(index=True)
     key_prefix: str = ""
     enabled: bool = True
-    scopes: list = Field(default_factory=lambda: ["read"], sa_column=Column(JSON))  # read | write | delete | keys
+    scopes: list = Field(default_factory=lambda: ["read"], sa_column=Column(JSON))  # read | write | delete | keys | logs | test | unified-keys | settings | filters
+    allowed_gateways: Optional[list] = Field(default=None, sa_column=Column(JSON))  # slugs or fnmatch patterns (team-*) the key may manage; None = every gateway
     expires_at: Optional[float] = None
     rpm_limit: Optional[int] = 60
     created_at: float = Field(default_factory=time.time)

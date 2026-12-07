@@ -15,7 +15,7 @@ from .. import audit, settings_store
 from ..crypto import hash_key
 from ..db import session
 from ..models import AdminMcpKey
-from . import admin_tools as tools
+from . import admin_guide, admin_tools as tools
 from .server import MAX_BATCH, SUPPORTED, _rpc_err, _token
 
 router = APIRouter()
@@ -94,14 +94,28 @@ async def handle(key: AdminMcpKey, msg: dict, ip: str = "") -> Optional[dict]:
     if method == "initialize":
         want = params.get("protocolVersion")
         return {"jsonrpc": "2.0", "id": id_, "result": {
-            "protocolVersion": want if want in SUPPORTED else SUPPORTED[0], "capabilities": {"tools": {"listChanged": False}},
+            "protocolVersion": want if want in SUPPORTED else SUPPORTED[0], "capabilities": {"tools": {"listChanged": False}, "resources": {"subscribe": False, "listChanged": False}, "prompts": {"listChanged": False}},
             "serverInfo": {"name": "SmartGateway admin", "version": "1.0-experimental"},
             "instructions": "EXPERIMENTAL. Manage SmartGateway: gateways, model endpoints, MCP endpoints/gateways and the unified endpoint. Read first (list_*/get_*), change with the write tools; "
-                            "deletes need confirm=<name or slug>. Secrets are never returned."}}
+                            "changes can be previewed with dry_run, updates of gateways need if_revision, deletes need confirm=<name or slug>. Secrets are never returned. "
+                            "Read the smartgateway://guide/* resources for concepts and safety rules."}}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": id_, "result": {}}
     if _over_rpm(key):
         return _rpc_err(id_, -32000, "Rate limit exceeded for this key")
+    if method == "resources/list":
+        return {"jsonrpc": "2.0", "id": id_, "result": {"resources": admin_guide.resource_list()}}
+    if method == "resources/read":
+        res = admin_guide.resource_read(str(params.get("uri") or ""))
+        return _rpc_err(id_, -32002, f"Resource not found: {params.get('uri')}") if res is None else {"jsonrpc": "2.0", "id": id_, "result": res}
+    if method == "prompts/list":
+        return {"jsonrpc": "2.0", "id": id_, "result": {"prompts": admin_guide.prompt_list()}}
+    if method == "prompts/get":
+        try:
+            res = admin_guide.prompt_get(str(params.get("name") or ""), params.get("arguments") or {})
+        except ValueError as e:
+            return _rpc_err(id_, -32602, str(e))
+        return _rpc_err(id_, -32602, f"Unknown prompt: {params.get('name')}") if res is None else {"jsonrpc": "2.0", "id": id_, "result": res}
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": id_, "result": {"tools": [tools.definition(t) for t in tools.visible(scopes)]}}
     if method == "tools/call":
@@ -113,10 +127,10 @@ async def handle(key: AdminMcpKey, msg: dict, ip: str = "") -> Optional[dict]:
             return _result(id_, text=f"This key has no '{t.scope}' scope, so '{name}' is not allowed. Ask the admin for a key with that scope.", error=True)
         args = params.get("arguments") or {}
         try:
-            data = await tools.execute(t, args)
+            data = await tools.execute(t, args, key)
         except tools.ToolError as e:
             return _result(id_, text=str(e), error=True)
-        if t.mutates:
+        if t.mutates and args.get("dry_run") is not True:   # a dry run changes nothing, so it leaves no audit row
             ident = args.get("id") or args.get("model_id") or args.get("key_id") or args.get("gateway_id") or ""
             audit.record(f"mcp-admin:{key.name or key.id}", ip, name.replace("_", " "), t.target, str(ident), 200, "MCP", "/mcp-admin", sorted(args.keys())[:40], name)
         return _result(id_, data)

@@ -21,6 +21,7 @@ class KeyIn(BaseModel):
     enabled: bool = True
     expires_at: Optional[float] = None
     rpm_limit: Optional[int] = 60
+    allowed_gateways: Optional[list[str]] = None   # slugs / patterns such as team-*; empty or None = every gateway
 
 
 def _clean(body: KeyIn) -> dict:
@@ -35,7 +36,10 @@ def _clean(body: KeyIn) -> dict:
         raise HTTPException(400, "Pick at least one scope")
     if body.rpm_limit is not None and not (1 <= body.rpm_limit <= 100_000):
         raise HTTPException(400, "Requests per minute must be between 1 and 100000")
-    return {"name": name, "scopes": scopes, "enabled": body.enabled, "expires_at": body.expires_at, "rpm_limit": body.rpm_limit}
+    pats = [p.strip() for p in (body.allowed_gateways or []) if p and p.strip()]
+    if len(pats) > 50 or any(len(p) > 80 for p in pats):
+        raise HTTPException(400, "Allowed gateways: at most 50 slugs or patterns of up to 80 characters")
+    return {"name": name, "scopes": scopes, "enabled": body.enabled, "expires_at": body.expires_at, "rpm_limit": body.rpm_limit, "allowed_gateways": pats or None}
 
 
 def key_out(k: AdminMcpKey) -> dict:
