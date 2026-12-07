@@ -20,7 +20,8 @@ HIDDEN_SLUGS = ("__unified__", "__council__")   # internal gateways that are nev
 INTERNAL_SLUG = "__unified__"   # hidden gateway that holds the upstream models exposed directly on the unified endpoint
 
 
-def build_aliases(cfg: list[dict], gateways: dict[int, Gateway], models: dict[int, list[str]], direct: Optional[list[dict]] = None) -> list[dict]:
+def build_aliases(cfg: list[dict], gateways: dict[int, Gateway], models: dict[int, list[str]], direct: Optional[list[dict]] = None,
+                  model_aliases: Optional[dict] = None) -> list[dict]:
     """Pure: turn the saved selection into the list of model names the unified endpoint serves.
 
     Each item: {alias, gateway (Gateway), model (public name on that gateway), default (bool)}.
@@ -52,6 +53,11 @@ def build_aliases(cfg: list[dict], gateways: dict[int, Gateway], models: dict[in
         if len(names) > 1:
             for m in names:
                 out.append({"alias": unique(f"{base}/{m}", gw), "gateway": gw, "model": m, "default": False})
+        for m in names:   # the "also exposed as" names defined on the gateway's own models
+            for extra in ((model_aliases or {}).get(sel.get("gateway_id")) or {}).get(m) or []:
+                if extra and extra.lower() not in used:
+                    used.add(extra.lower())
+                    out.append({"alias": extra, "gateway": gw, "model": m, "default": False, "extra": True})
     for d in direct or []:
         n = (d["name"] or "").strip()
         for cand in (n, f"{n} (model)", f"{n} (model {d['model']})"):
@@ -126,12 +132,15 @@ def exposed(settings: Optional[dict] = None) -> list[dict]:
     with session() as s:
         gws = {g.id: g for g in s.exec(select(Gateway)).all()}
         models: dict[int, list[str]] = {}
+        model_aliases: dict[int, dict[str, list]] = {}
         for gm in s.exec(select(GatewayModel).where(GatewayModel.enabled == True).order_by(GatewayModel.id)).all():  # noqa: E712
             models.setdefault(gm.gateway_id, []).append(gm.public_name)
+            if gm.aliases:
+                model_aliases.setdefault(gm.gateway_id, {})[gm.public_name] = list(gm.aliases)
     internal = next((g for g in gws.values() if g.slug == INTERNAL_SLUG), None)
     direct = [{"name": e["name"], "gateway": internal, "model": e["name"], "aliases": e.get("aliases") or []} for e in direct_cfg
               if internal is not None and e.get("name") in models.get(internal.id, [])]
-    return build_aliases(cfg, gws, models, direct)
+    return build_aliases(cfg, gws, models, direct, model_aliases)
 
 
 def resolve(wanted: str, aliases: list[dict]) -> Optional[dict]:

@@ -179,3 +179,25 @@ def test_unified_direct_model_can_be_disabled(client):
     v = client.put("/api/unified", json=sel(False)).json()
     assert v["model_names"] == ["direct-x", "dx"]
     client.put("/api/unified", json={"enabled": False, "gateways": [], "models": []})
+
+
+def test_gateway_model_aliases_are_exposed(client):
+    a = unified.build_aliases([{"gateway_id": 1}], {1: gw(1, "Fast Chat", "fast")}, {1: ["chat", "vision"]}, None,
+                              {1: {"chat": ["gpt-4o", "Fast Chat/vision"], "vision": ["v", ""]}})
+    assert [(x["alias"], x["model"]) for x in a] == [("Fast Chat", "chat"), ("Fast Chat/chat", "chat"), ("Fast Chat/vision", "vision"), ("gpt-4o", "chat"), ("v", "vision")]
+    one = unified.build_aliases([{"gateway_id": 1}], {1: gw(1, "Solo", "solo")}, {1: ["m"]}, None, {1: {"m": ["gpt-4"]}})
+    assert [(x["alias"], x["model"]) for x in one] == [("Solo", "m"), ("gpt-4", "m")]
+
+    g, _ = make_gateway(client, "Als GW", ("a", "b"))
+    full = client.get(f"/api/gateways/{g['id']}").json()
+    models = [{"public_name": m["public_name"], "aliases": {"a": ["alpha"], "b": ["beta"]}[m["public_name"]],
+               "members": [{"model_id": m2["model_id"]} for m2 in m["members"]]} for m in full["models"]]
+    assert client.put(f"/api/gateways/{g['id']}", json={"name": full["name"], "models": models}).status_code == 200
+    v = client.put("/api/unified", json={"enabled": True, "gateways": [{"id": g["id"]}]}).json()
+    assert v["model_names"] == ["Als GW", "Als GW/a", "Als GW/b", "alpha", "beta"]
+    ids = [x["id"] for x in client.get("/unified/v1/models").json()["data"]]
+    assert "alpha" in ids and "beta" in ids
+    models[1]["enabled"] = False   # a disabled model's alias disappears
+    client.put(f"/api/gateways/{g['id']}", json={"name": full["name"], "models": models})
+    assert "beta" not in [x["id"] for x in client.get("/unified/v1/models").json()["data"]]
+    client.put("/api/unified", json={"enabled": False, "gateways": []})
