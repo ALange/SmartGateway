@@ -49,7 +49,7 @@ export default function GatewayLive() {
               {tail.map((e) => (
                 <div key={e.key} className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.02] px-2.5 py-1.5">
                   <span className="mono truncate">{e.type === "start" ? `→ ${e.upstream}` : e.type === "queued" ? "queued" : e.type === "retry" ? "↻ retry" : e.ok ? `✓ ${ms(e.total_ms)}` : `✗ ${e.status}`}</span>
-                  <span className="shrink-0 text-[#787884]">{e.public_model}{e.requirements ? ` [${e.requirements}]` : ""}</span>
+                  <span className="shrink-0 text-[#787884]">{e.public_model}{e.alias && <span className="text-[#8e8e9a]" title="The client used this alias"> ({e.alias})</span>}{e.requirements ? ` [${e.requirements}]` : ""}</span>
                 </div>))}
             </div>
           </div>

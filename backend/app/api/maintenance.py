@@ -15,7 +15,7 @@ from ..models import AuditEvent, CouncilRun, RequestLog
 router = APIRouter(prefix="/api")
 
 # columns exported from the request log (large JSON blobs for compression analysis are left out)
-LOG_COLS = ["id", "ts", "gateway_id", "key_id", "public_model", "endpoint_id", "model_id", "upstream_model", "route", "status", "ok",
+LOG_COLS = ["id", "ts", "gateway_id", "key_id", "public_model", "alias", "api", "endpoint_id", "model_id", "upstream_model", "route", "status", "ok",
             "stream", "cached", "queue_ms", "ttft_ms", "total_ms", "prompt_tokens", "completion_tokens", "attempts", "error",
             "finish_reason", "outcome", "cache_state", "compress_mode", "tokens_saved", "guardrail_action", "output_retries"]
 AUDIT_COLS = ["id", "ts", "actor", "ip", "action", "target_type", "target_id", "method", "path", "status", "fields", "summary"]

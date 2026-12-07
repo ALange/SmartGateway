@@ -114,6 +114,8 @@ class RequestLog(SQLModel, table=True):
     key_id: Optional[int] = Field(default=None, index=True)
     cached: bool = False
     public_model: str
+    api: Optional[str] = None  # the client's API dialect: openai (chat/completions & co) | anthropic (/messages) | codex (/responses)
+    alias: Optional[str] = None  # the name the client sent when it was an alias of public_model
     endpoint_id: Optional[int] = None
     model_id: Optional[int] = None
     upstream_model: Optional[str] = None

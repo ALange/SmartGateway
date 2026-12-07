@@ -52,13 +52,14 @@ export default function Logs() {
       <div className="card overflow-x-auto p-2 scroll-thin">
         <table className="w-full text-sm">
           <thead><tr className="text-left text-xs uppercase tracking-wider text-[#787884]">
-            {["Time", "Gateway", "Public model", "Routed to", "Needs", "Status", "Ended", "Queue", "TTFT", "Total", "Tokens", "Saved", "Guard", "Tries"].map((h) => <th key={h} className="px-3 py-3 font-medium">{h}</th>)}</tr></thead>
+            {["Time", "Gateway", "Public model", "API", "Routed to", "Needs", "Status", "Ended", "Queue", "TTFT", "Total", "Tokens", "Saved", "Guard", "Tries"].map((h) => <th key={h} className="px-3 py-3 font-medium">{h}</th>)}</tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.id} className="border-t border-white/5 hover:bg-white/[0.02]" title={r.error || ""}>
                 <td className="px-3 py-2 whitespace-nowrap text-[#8e8e9a]">{new Date(r.ts * 1000).toLocaleTimeString()}</td>
                 <td className="px-3 py-2">{gwName(r.gateway_id)}</td>
-                <td className="mono px-3 py-2">{r.public_model}{r.requirements === "council" && (r.council_run_id ? <button className="chip ml-2" style={{ color: "#b79cf0", background: "#b79cf01f" }} onClick={() => openRun(r.council_run_id)} title="Open the stored council run">Council · {r.attempts} calls</button> : <span className="chip ml-2" style={{ color: "#b79cf0", background: "#b79cf01f" }} title="Run storage is off for this council">Council · {r.attempts} calls</span>)}</td>
+                <td className="mono px-3 py-2">{r.public_model}{r.alias && <span className="text-[#8e8e9a]" title="The client used this alias"> ({r.alias})</span>}{r.requirements === "council" && (r.council_run_id ? <button className="chip ml-2" style={{ color: "#b79cf0", background: "#b79cf01f" }} onClick={() => openRun(r.council_run_id)} title="Open the stored council run">Council · {r.attempts} calls</button> : <span className="chip ml-2" style={{ color: "#b79cf0", background: "#b79cf01f" }} title="Run storage is off for this council">Council · {r.attempts} calls</span>)}</td>
+                <td className="px-3 py-2 text-xs text-[#8e8e9a]">{r.api || "openai"}</td>
                 <td className="px-3 py-2">{r.upstream_model ? <><span className="mono">{r.upstream_model}</span> <span className="text-[#787884]">@ {epName(r.endpoint_id)}</span></> : "—"}</td>
                 <td className="px-3 py-2 text-xs text-[#8e8e9a]">{r.requirements || "—"}{r.stream && " · stream"}</td>
                 <td className="px-3 py-2"><span className="chip" style={{ color: r.ok ? "#5fb585" : "#d9776f", background: (r.ok ? "#5fb585" : "#d9776f") + "1f" }}>{r.status}</span></td>

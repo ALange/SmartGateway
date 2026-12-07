@@ -445,7 +445,7 @@ def match_model(gms, wanted: str):
     return None, None
 
 
-async def dispatch(gw: Gateway, key, route: str, body: dict, form_files, headers_in):
+async def dispatch(gw: Gateway, key, route: str, body: dict, form_files, headers_in, via: Optional[str] = None, api: Optional[str] = None):
     """Route one parsed request. Returns a FastAPI Response (JSON or streaming)."""
     with session() as s:
         every = s.exec(select(GatewayModel).where(GatewayModel.gateway_id == gw.id)).all()
@@ -466,7 +466,9 @@ async def dispatch(gw: Gateway, key, route: str, body: dict, form_files, headers
                         + ", ".join(n for g in gms for n in model_names(g)), "model_not_found")
     if key is not None and key.allowed_models and gm.public_name not in key.allowed_models and shown not in key.allowed_models:
         return err(403, f"This API key is not allowed to use model '{shown}'", "permission_denied")
-    if shown != gm.public_name:  # requested under an alias: answer, log and cache under that name
+    real_name = gm.public_name   # logged as the public model; `used_alias` = the alias the client sent (gateway alias, or a unified-endpoint alias passed in `via`)
+    used_alias = shown if shown != real_name else (via if via and via != real_name else None)
+    if shown != real_name:  # requested under an alias: answer and cache under that name
         gm = gm.model_copy(update={"public_name": shown})
 
     # per-model defaults / system prompt / ceiling (pass-through unless configured)
@@ -505,14 +507,15 @@ async def dispatch(gw: Gateway, key, route: str, body: dict, form_files, headers
             from . import council
             resp = await council.run(gw, gm, key, route, body, headers_in, token)
         else:
-            resp = await _route(gw, gm, key, route, body, form_files, headers_in, token, prompt_est, out_est)
+            resp = await _route(gw, gm, key, route, body, form_files, headers_in, token, prompt_est, out_est, real_name, used_alias, api)
         return resp
     finally:
         if not (resp is not None and getattr(resp, "_sg_stream", False)):
             token.release()
 
 
-async def _route(gw, gm, key, route, body, form_files, headers_in, token, prompt_est, out_est):
+async def _route(gw, gm, key, route, body, form_files, headers_in, token, prompt_est, out_est, real_name=None, used_alias=None, api=None):
+    real_name = real_name or gm.public_name
     hard, soft = detect_requirements(route, body, headers_in.get("x-sg-require", ""))
     all_members = load_members(gm.id)
     capable = [c for c in all_members if hard <= c.caps]
@@ -530,7 +533,7 @@ async def _route(gw, gm, key, route, body, form_files, headers_in, token, prompt
     t0 = time.time()
     tried: set = set()
     req_label = ",".join(sorted(hard - {"chat"}) + sorted("~" + x for x in soft))
-    base_evt = {"id": rid, "gateway_id": gw.id, "public_model": gm.public_name, "route": route,
+    base_evt = {"id": rid, "gateway_id": gw.id, "public_model": real_name, "alias": used_alias, "api": api or "openai", "route": route,
                 "requirements": req_label, "stream": is_stream}
     key_id = key.id if key else None
 
@@ -539,7 +542,7 @@ async def _route(gw, gm, key, route, body, form_files, headers_in, token, prompt
     comp_events: list = []
 
     def L(**kw):
-        return RequestLog(**{**analysis, **kw})
+        return RequestLog(**{**analysis, **kw, "public_model": real_name, "alias": used_alias, "api": api or "openai"})
 
     async def emit(rec):
         await log_request(rec, comp_events)
@@ -1134,21 +1137,21 @@ async def _strict(r, request: Request):
     return r
 
 
-async def handle_parsed(gw: Gateway, key, route: str, body: dict, files, request: Request, alias: Optional[str] = None):
+async def handle_parsed(gw: Gateway, key, route: str, body: dict, files, request: Request, alias: Optional[str] = None, via: Optional[str] = None):
     """Serve one parsed POST. `alias` = the model name the client used on the unified endpoint (echoed back in responses)."""
     if route in ("messages", "responses"):
         mode = "anthropic" if route == "messages" else "responses"
         strict = mode == "anthropic"
         chat_body = anth.to_chat(body, strict) if mode == "anthropic" else resp_api.to_chat(body)
         hint = alias or body.get("model") or ""
-        r = await dispatch(gw, key, "chat/completions", chat_body, None, request.headers)
+        r = await dispatch(gw, key, "chat/completions", chat_body, None, request.headers, via, "anthropic" if mode == "anthropic" else "codex")
         return await adapt(r, mode, hint, body, strict, estimate_tokens("chat/completions", chat_body)[0] if strict else 0)
     if route == "messages/count_tokens":
         pt, _ = estimate_tokens("chat/completions", anth.to_chat(body, True))
         return {"input_tokens": pt}
     if route not in SUPPORTED:
         return err(404, f"Unsupported route: POST /v1/{route}", "not_found")
-    r = await dispatch(gw, key, route, body, files, request.headers)
+    r = await dispatch(gw, key, route, body, files, request.headers, via)
     return alias_response(r, alias) if alias else r
 
 
@@ -1299,4 +1302,4 @@ async def unified_route(path: str, request: Request):
     if e:
         return await _compat_error(e, route, request)
     body = {**body, "model": entry["model"]}
-    return await handle_parsed(gw, key, route, body, files, request, alias=entry["alias"])
+    return await handle_parsed(gw, key, route, body, files, request, alias=entry["alias"], via=entry["alias"] if entry.get("extra") else None)
