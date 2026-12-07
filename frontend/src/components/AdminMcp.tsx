@@ -4,10 +4,13 @@ import { api } from "../api";
 import { Modal } from "./ui";
 
 const SCOPES: [string, string][] = [
-  ["read", "Read: list and inspect gateways, endpoints, settings, stats and the request log"],
+  ["read", "Read: list and inspect gateways, endpoints, MCP endpoints/gateways and the unified endpoint"],
   ["write", "Write: create and change gateways, endpoints, MCP endpoints/gateways and the unified endpoint"],
   ["delete", "Delete: remove gateways and endpoints (each call must repeat the item's name)"],
   ["keys", "Keys: create and manage the API keys of gateways (a new key's value is returned to the agent once)"],
+  ["logs", "Logs: read stats, the request log (metadata only), MCP call stats and the audit log"],
+  ["test", "Test: send a small test request through a gateway and check endpoints (uses upstream quota)"],
+  ["unified-keys", "Unified keys: create and list the API keys of the unified endpoint (a new key's value is returned once; deleting also needs the delete scope)"],
 ];
 
 function KeyForm({ init, onClose, onDone }: { init?: any; onClose: () => void; onDone: (created?: any) => void }) {

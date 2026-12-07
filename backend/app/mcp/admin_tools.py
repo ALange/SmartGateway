@@ -13,14 +13,20 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 from sqlmodel import Session, select
 
-from ..api import endpoints as ep_api, gateways as gw_api, mcp_endpoints as mep_api, mcp_gateways as mgw_api, stats as stats_api, unified as uni_api
+import time
+
+from .. import proxy, settings_store as st
+from ..api import endpoints as ep_api, gateways as gw_api, maintenance as maint_api, mcp_endpoints as mep_api, mcp_gateways as mgw_api, stats as stats_api, unified as uni_api
 from ..api.maintenance import LOG_COLS
 from ..db import session
-from ..models import ApiKey, Gateway, McpApiKey, McpEndpoint, McpGateway, RequestLog
+from ..models import ApiKey, AuditEvent, Endpoint, Gateway, McpApiKey, McpEndpoint, McpGateway, RequestLog
+from ..router import health
+from . import registry
+from .server import _SECRET
 from ..unified import HIDDEN_SLUGS
 
 log = logging.getLogger("smartgateway")
-SCOPES = ("read", "write", "delete", "keys")
+SCOPES = ("read", "write", "delete", "keys", "logs", "test", "unified-keys")
 MAX_OUT = 120_000   # characters of one tool result
 
 
@@ -349,7 +355,7 @@ def update_unified(a, s):
 
 
 # ------------------------------------------------------------------ stats and logs (read-only, metadata only)
-@tool("get_stats", "Traffic statistics for the last N minutes (requests, errors, latency percentiles, tokens), optionally for one gateway.", "read",
+@tool("get_stats", "Traffic statistics for the last N minutes (requests, errors, latency percentiles, tokens), optionally for one gateway.", "logs",
       _obj({"minutes": {"type": "integer", "minimum": 1}, "gateway_id": INT}))
 def get_stats(a, s):
     return stats_api.stats(int(a.get("minutes") or 60), a.get("gateway_id"), None, s)
@@ -358,7 +364,7 @@ def get_stats(a, s):
 _LOG_FIELDS = [*LOG_COLS, "requirements", "council_run_id"]
 
 
-@tool("list_requests", "Recent gateway requests (metadata only: model, alias, API type, status, timings, tokens, outcome; never prompts or answers).", "read",
+@tool("list_requests", "Recent gateway requests (metadata only: model, alias, API type, status, timings, tokens, outcome; never prompts or answers).", "logs",
       _obj({"limit": {"type": "integer", "minimum": 1, "maximum": 200}, "gateway_id": INT, "only_errors": {"type": "boolean"}, "problems": {"type": "boolean"}}))
 def list_requests(a, s):
     q = select(RequestLog).order_by(RequestLog.id.desc()).limit(max(1, min(int(a.get("limit") or 50), 200)))
@@ -371,15 +377,95 @@ def list_requests(a, s):
     return [{f: getattr(r, f, None) for f in _LOG_FIELDS if hasattr(r, f)} for r in s.exec(q).all()]
 
 
-@tool("list_mcp_calls", "Recent calls served by an MCP gateway and per-tool counts of the last 24 hours (never arguments or results).", "read",
+@tool("list_mcp_calls", "Recent calls served by an MCP gateway and per-tool counts of the last 24 hours (never arguments or results).", "logs",
       _obj({"gateway_id": INT, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, ["gateway_id"]))
 def list_mcp_calls(a, s):
     return mgw_api.calls(_need(a, "gateway_id"), int(a.get("limit") or 50), s)
 
 
+@tool("list_audit", "The audit log: who changed what in the admin interface and through the admin MCP (field names only, never values).", "logs",
+      _obj({"limit": {"type": "integer", "minimum": 1, "maximum": 200}, "before_id": INT, "action": {"type": "string"}, "target_type": {"type": "string"}, "actor": {"type": "string"}}))
+def list_audit(a, s):
+    return maint_api.audit_list(max(1, min(int(a.get("limit") or 50), 200)), a.get("before_id"), None, None, a.get("action"), a.get("target_type"), a.get("actor"), s)
+
+
 @tool("list_capabilities", "The capability names a model can have (chat, vision, tts, ...) and the routing strategies a gateway can use.", "read", _obj())
 def list_capabilities(a, s):
     return ep_api.capabilities()
+
+
+# ------------------------------------------------------------------ unified endpoint keys (scope: unified-keys)
+@tool("list_unified_keys", "List the API keys of the unified endpoint (never the key values).", "unified-keys", _obj())
+def list_unified_keys(a, s):
+    return [{"id": k["id"], "name": k["name"], "prefix": k["prefix"], "created_at": k["created_at"]} for k in st.get_all()["unified_keys"]]
+
+
+@tool("create_unified_key", "Create an API key for the unified endpoint. The plaintext key is returned ONCE in this result.", "unified-keys",
+      _props(uni_api.KeyIn), True, target="unified-keys")
+def create_unified_key(a, s):
+    return uni_api.create_key(_parse(uni_api.KeyIn, a))
+
+
+@tool("delete_unified_key", "Delete a unified endpoint key. `confirm` must equal the key's name.", "delete",
+      _obj({"id": {"type": "string"}, "confirm": CONFIRM}, ["id", "confirm"]), True, True, "unified-keys")
+def delete_unified_key(a, s):
+    k = next((x for x in st.get_all()["unified_keys"] if x["id"] == a.get("id")), None)
+    if not k:
+        raise ToolError("Key not found")
+    _confirm(a, k["name"])
+    return uni_api.delete_key(k["id"])
+
+
+# ------------------------------------------------------------------ tests (scope: test; they use upstream quota and are logged like normal traffic)
+def _clean_err(text) -> Optional[str]:
+    return None if text is None else _SECRET.sub("[redacted]", str(text))[:300]
+
+
+@tool("test_gateway", "Send one small chat request through a gateway and report the answer, status and timing. Uses upstream quota and shows in the request log.", "test",
+      _obj({"id": INT, "model": {"type": "string", "description": "Public model or alias (optional when the gateway has one model)"},
+            "prompt": {"type": "string"}, "max_tokens": {"type": "integer", "minimum": 1, "maximum": 256}}, ["id"]), True, target="tests")
+async def test_gateway(a, s):
+    gw = _visible_gateway(s, _need(a, "id"))
+    body = {"model": str(a.get("model") or ""), "messages": [{"role": "user", "content": str(a.get("prompt") or "Reply with the single word OK.")[:2000]}],
+            "max_tokens": max(1, min(int(a.get("max_tokens") or 32), 256)), "stream": False}
+    t0 = time.time()
+    resp = await proxy.dispatch(gw, None, "chat/completions", body, None, {})
+    ms = int((time.time() - t0) * 1000)
+    try:
+        data = json.loads(bytes(resp.body))
+    except Exception:  # noqa: BLE001
+        data = {}
+    ok = resp.status_code < 400
+    msg = None if ok else ((data.get("error") or {}).get("message") if isinstance(data.get("error"), dict) else str(data.get("error") or ""))
+    reply = None
+    if ok:
+        try:
+            reply = data["choices"][0]["message"].get("content")
+        except Exception:  # noqa: BLE001
+            reply = None
+    return {"ok": ok, "status": resp.status_code, "ms": ms, "model": data.get("model"), "reply": reply, "usage": data.get("usage"), "error": _clean_err(msg)}
+
+
+@tool("test_endpoint", "Check that a model endpoint answers (GET /models) and refresh its online/offline status. No model is called, no quota used.", "test",
+      _obj({"id": INT}, ["id"]), True, target="tests")
+async def test_endpoint(a, s):
+    i = _need(a, "id")
+    if not s.get(Endpoint, i):
+        raise ToolError("Endpoint not found")
+    await health.check_endpoint(i)
+    s.expire_all()
+    ep = s.get(Endpoint, i)
+    return {"ok": ep.status == "online", "status": ep.status, "error": _clean_err(ep.last_error), "checked_at": ep.last_checked}
+
+
+@tool("test_mcp_endpoint", "Connect to an MCP endpoint, list what it offers and close the connection (nothing is called or saved).", "test",
+      _obj({"id": INT}, ["id"]), True, target="tests")
+async def test_mcp_endpoint(a, s):
+    ep = s.get(McpEndpoint, _need(a, "id"))
+    if not ep:
+        raise ToolError("MCP endpoint not found")
+    res = await registry.probe(ep.url, registry.headers_of(ep), ep.transport)
+    return {**res, **({"error": _clean_err(res.get("error"))} if res.get("error") else {})}
 
 
 # ------------------------------------------------------------------ execution

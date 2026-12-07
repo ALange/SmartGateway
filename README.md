@@ -177,10 +177,12 @@ An optional MCP server at `/mcp-admin` lets agents (Claude Code, Cursor, scripts
 Settings → Security → *Agent control*, then create a key. Without a key nobody can connect, and the admin password is never used.
 
 - Tools: list/get/create/update/delete for **gateways**, **model endpoints** (add, rescan, edit a model, refresh voices), **MCP endpoints** and **MCP gateways**;
-  read and change the **unified endpoint**; read **stats**, the **request log** (metadata only) and MCP call stats. The tools call the same code as the web UI, so
+  read and change the **unified endpoint**; read **stats**, the **request log** (metadata only), MCP call stats and the audit log; run **tests**
+  (a small request through a gateway, an endpoint health check). The tools call the same code as the web UI, so
   validation is identical, and errors come back as readable text the agent can fix.
-- Key scopes: `read`, `write`, `delete`, `keys`. A new key can only read. `delete` tools also need `confirm` set to the item's name or slug. Creating and managing the
-  API keys of gateways needs the separate `keys` scope (a new key's value is returned to the agent once).
+- Key scopes: `read`, `write`, `delete`, `keys`, `logs`, `test`, `unified-keys`. A new key can only read. `delete` tools also need `confirm` set to the item's name or slug.
+  `keys` covers the API keys of gateways and `unified-keys` those of the unified endpoint (a new key's value is returned to the agent once; deleting a key also needs
+  `delete`). `logs` is separate from `read`, so an agent can manage configuration without seeing traffic. `test` runs real requests, so it uses upstream quota.
 - Secrets are never returned (upstream API keys and MCP header values are write-only), the internal unified/council gateways and the admin settings are out of reach, and
   every change is written to the audit log as `mcp-admin:<key name>` (field names only).
 - Connect: `claude mcp add --transport http smartgateway-admin https://<host>/mcp-admin --header "Authorization: Bearer <key>"`.
