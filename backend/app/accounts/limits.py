@@ -15,7 +15,7 @@ from sqlmodel import select
 
 from ..db import session
 from ..models import Endpoint
-from . import AccountError, claude_adapter, claude_auth, codex_auth, tokens
+from . import AccountError, claude_adapter, claude_auth, codex_auth, codex_version, tokens
 
 log = logging.getLogger("smartgateway.limits")
 
@@ -110,7 +110,7 @@ async def _fetch(ep: Endpoint) -> dict:
         res["note"] = "Pay-as-you-go: billed per token from your Zen credits, no usage limits."
     elif ep.provider == "codex-oauth":
         token, account_id = await tokens.fresh_access(ep.id)
-        h = {"Authorization": f"Bearer {token}", "Accept": "application/json", "originator": "codex_cli_rs", "User-Agent": "codex_cli_rs/0.99.0"}
+        h = {"Authorization": f"Bearer {token}", "Accept": "application/json", "originator": "codex_cli_rs", "User-Agent": codex_version.user_agent()}
         if account_id:
             h["ChatGPT-Account-Id"] = account_id
         r = await _get(CODEX_USAGE, h)

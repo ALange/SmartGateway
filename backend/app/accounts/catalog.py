@@ -2,10 +2,9 @@
 import logging
 
 from .. import discovery
-from . import AccountError, claude_adapter, claude_auth, codex_adapter, codex_auth, tokens
+from . import AccountError, claude_adapter, claude_auth, codex_adapter, codex_auth, codex_version, tokens
 
 log = logging.getLogger("smartgateway.accounts")
-CLIENT_VERSION = "0.99.0"
 
 
 def _found(models: list, caps: list) -> list:
@@ -44,22 +43,35 @@ async def _claude(endpoint_id: int) -> list:
 
 
 async def _codex(endpoint_id: int) -> list:
+    """The account's own model list. The backend lists only what the reported client version supports, so the newest Codex version is reported (see codex_version)."""
     from .. import proxy
-    ids = None
+    rows_ok = None
     try:
+        version = await codex_version.refresh()
         token, account_id = await tokens.fresh_access(endpoint_id)
-        headers = {"Authorization": f"Bearer {token}", "originator": "codex_cli_rs", "User-Agent": "codex_cli_rs/" + CLIENT_VERSION}
+        headers = {"Authorization": f"Bearer {token}", "originator": "codex_cli_rs", "User-Agent": "codex_cli_rs/" + version}
         if account_id:
             headers["ChatGPT-Account-Id"] = account_id
-        r = await proxy.client.get(f"{codex_auth.CODEX_BASE}/models", params={"client_version": CLIENT_VERSION}, headers=headers, timeout=15)
+        r = await proxy.client.get(f"{codex_auth.CODEX_BASE}/models", params={"client_version": version}, headers=headers, timeout=15)
         if r.status_code == 200:
             data = r.json()
             rows = data.get("models") if isinstance(data, dict) else data
             rows = rows or (data.get("data") if isinstance(data, dict) else None) or []
-            ids = [x.get("slug") or x.get("id") for x in rows if isinstance(x, dict) and (x.get("slug") or x.get("id")) and x.get("visibility", "list") != "hide"]
+            rows_ok = [x for x in rows if isinstance(x, dict) and (x.get("slug") or x.get("id")) and x.get("visibility", "list") != "hide"]
+            if not rows_ok:
+                log.warning("the Codex backend listed no visible models for client version %s; using the built-in list (set SG_CODEX_CLIENT_VERSION to a newer version)", version)
+        else:
+            log.warning("the Codex model list answered HTTP %s; using the built-in list", r.status_code)
     except AccountError:
         raise
     except Exception as e:  # noqa: BLE001 - fall back to the built-in list
-        log.info("codex model list unavailable (%s); using the built-in list", type(e).__name__)
+        log.warning("codex model list unavailable (%s); using the built-in list", type(e).__name__)
+    if not rows_ok:
+        return _found(codex_adapter.BUILTIN_MODELS, codex_adapter.CAPS)
     builtin = {m["id"]: m for m in codex_adapter.BUILTIN_MODELS}
-    return _found([builtin.get(i, {"id": i, "context": 272_000}) for i in ids] if ids else codex_adapter.BUILTIN_MODELS, codex_adapter.CAPS)
+    models = []
+    for x in rows_ok:
+        mid = x.get("slug") or x.get("id")
+        ctx = x.get("context_window") if isinstance(x.get("context_window"), int) and x.get("context_window") > 0 else (builtin.get(mid) or {}).get("context", 272_000)
+        models.append({"id": mid, "context": ctx})
+    return _found(models, codex_adapter.CAPS)

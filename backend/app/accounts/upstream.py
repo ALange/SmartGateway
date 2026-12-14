@@ -2,14 +2,12 @@
 import json
 
 from ..router import health
-from . import AccountError, claude_adapter, claude_auth, codex_adapter, codex_auth, tokens
+from . import AccountError, claude_adapter, claude_auth, codex_adapter, codex_auth, codex_version, tokens
 from .adapted import AdaptedResponse
-
-CODEX_UA = "codex_cli_rs/0.99.0 (SmartGateway)"
 
 
 def _codex(token: str, account_id, fwd: dict):
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "text/event-stream", "originator": "codex_cli_rs", "User-Agent": CODEX_UA}
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "text/event-stream", "originator": "codex_cli_rs", "User-Agent": codex_version.user_agent(" (SmartGateway)")}
     if account_id:
         headers["ChatGPT-Account-Id"] = account_id
     return f"{codex_auth.CODEX_BASE}/responses", headers, json.dumps(codex_adapter.request(fwd)), codex_adapter.chunks

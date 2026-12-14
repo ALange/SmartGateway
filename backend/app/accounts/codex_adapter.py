@@ -13,10 +13,16 @@ from .adapted import events
 
 DEFAULT_INSTRUCTIONS = "You are a helpful assistant."
 # models a ChatGPT subscription usually offers; the account's own /models list replaces this when the backend answers
-BUILTIN_MODELS = [
-    {"id": "gpt-5.5", "context": 272_000},
-    {"id": "gpt-5.4", "context": 272_000},
-    {"id": "gpt-5.4-mini", "context": 272_000},
+BUILTIN_MODELS = [   # only used when the account's own list cannot be read; the real list comes from the backend (see catalog._codex)
+    {"id": "gpt-6.3-astra", "context": 272_000},
+    {"id": "gpt-6.2-sol", "context": 500_000},
+    {"id": "gpt-6.2-astra", "context": 272_000},
+    {"id": "gpt-6.1-terra", "context": 500_000},
+    {"id": "gpt-6.1-sol", "context": 500_000},
+    {"id": "gpt-6-astra", "context": 272_000},
+    {"id": "gpt-6-sol", "context": 272_000},
+    {"id": "gpt-6-luna", "context": 272_000},
+    {"id": "gpt-5.6-luna", "context": 272_000},
 ]
 CAPS = ["chat", "tools", "vision", "reasoning"]
 

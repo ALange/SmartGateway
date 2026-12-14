@@ -129,7 +129,7 @@ def enable(client, ep, upstream_id):
 
 
 def make_gw(client, ep):
-    mid = enable(client, ep, "gpt-5.5")
+    mid = enable(client, ep, "gpt-6-luna")
     g = client.post("/api/gateways", json={"name": f"cx-{time.time_ns()}", "models": [{"public_name": "codex", "members": [{"model_id": mid}]}]})
     assert g.status_code == 200, g.text
     return g.json()
@@ -151,7 +151,7 @@ def test_sign_in_creates_a_usable_account(client, v):
     ep = done["endpoint"]
     assert done["created"] and ep["provider"] == "codex-oauth" and ep["account"]["email"] == "me@example.com" and ep["account"]["plan"] == "plus"
     assert ep["account"]["needs_login"] is False and ep["api_key"] is False
-    assert {m["upstream_id"] for m in ep["models"]} >= {"gpt-5.5", "gpt-5.4"} and not any(m["enabled"] for m in ep["models"])   # new models stay off until enabled, as on any endpoint
+    assert {m["upstream_id"] for m in ep["models"]} >= {"gpt-6-luna", "gpt-6-sol"} and not any(m["enabled"] for m in ep["models"])   # new models stay off until enabled, as on any endpoint
     # no token anywhere an admin (or a log reader) can see
     with db.session() as s:
         acc = s.get(OAuthAccount, ep["id"])
@@ -168,18 +168,18 @@ def test_sign_in_creates_a_usable_account(client, v):
 def test_models_stay_off_until_enabled_and_the_choice_survives_rescan_and_sign_in(client, v):
     _, done = sign_in(client)
     ep = done["endpoint"]
-    mid = next(m["id"] for m in ep["models"] if m["upstream_id"] == "gpt-5.5")
+    mid = next(m["id"] for m in ep["models"] if m["upstream_id"] == "gpt-6-luna")
     g = client.post("/api/gateways", json={"name": f"off-{time.time_ns()}", "models": [{"public_name": "codex", "members": [{"model_id": mid}]}]}).json()
     assert chat(client, g, messages=[{"role": "user", "content": "hi"}]).status_code in (400, 404, 502)   # a disabled model is not served
-    enable(client, ep, "gpt-5.5")
+    enable(client, ep, "gpt-6-luna")
     assert chat(client, g, messages=[{"role": "user", "content": "hi"}]).status_code == 200
     re = client.post(f"/api/endpoints/{ep['id']}/rescan").json()
     on = {m["upstream_id"]: m["enabled"] for m in re["models"]}
-    assert on["gpt-5.5"] is True and on["gpt-5.4"] is False
+    assert on["gpt-6-luna"] is True and on["gpt-6-sol"] is False
     v.polls_before_ok = 0
     _, again = sign_in(client, endpoint_id=ep["id"])
     on = {m["upstream_id"]: m["enabled"] for m in again["endpoint"]["models"]}
-    assert on["gpt-5.5"] is True and on["gpt-5.4"] is False
+    assert on["gpt-6-luna"] is True and on["gpt-6-sol"] is False
     cleanup(client, ep)
 
 
@@ -195,7 +195,7 @@ def test_chat_completion_non_stream_and_stream(client, v):
     path, headers, body = v.calls[-1]
     assert path.endswith("/codex/responses") and headers["authorization"].startswith("Bearer ey") and headers["chatgpt-account-id"] == "acct-1"
     assert headers["originator"] == "codex_cli_rs"
-    assert body["model"] == "gpt-5.5" and body["store"] is False and body["stream"] is True and body["instructions"] == "Be brief."
+    assert body["model"] == "gpt-6-luna" and body["store"] is False and body["stream"] is True and body["instructions"] == "Be brief."
     assert body["input"] == [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]
     assert "temperature" not in body and "max_tokens" not in body and "max_output_tokens" not in body
     # streaming
@@ -304,7 +304,7 @@ def test_a_rate_limited_account_fails_over_to_the_next(client, v):
     _, a = sign_in(client)
     v.next_login, v.polls_before_ok = dict(email="b@example.com", acct="acct-b"), 0
     _, b = sign_in(client)
-    ma, mb = enable(client, a["endpoint"], "gpt-5.5"), enable(client, b["endpoint"], "gpt-5.5")
+    ma, mb = enable(client, a["endpoint"], "gpt-6-luna"), enable(client, b["endpoint"], "gpt-6-luna")
     g = client.post("/api/gateways", json={"name": f"pool-{time.time_ns()}", "strategy": "priority_failover",
                                            "models": [{"public_name": "codex", "members": [{"model_id": ma, "priority": 0}, {"model_id": mb, "priority": 1}]}]}).json()
     v.backend = [(429, {"detail": "usage limit"}), (200, TEXT)]
