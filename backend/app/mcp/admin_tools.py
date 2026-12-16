@@ -206,7 +206,7 @@ def _gateway_models_in(out: dict) -> list:
 
 def _gw_base(cur: dict) -> dict:
     return {"name": cur["name"], "slug": cur["slug"], "strategy": cur["strategy"], "queue_timeout": cur["queue_timeout"], "max_retries": cur["max_retries"],
-            "kind": cur["kind"], "council": cur.get("council"), "models": _gateway_models_in(cur)}
+            "kind": cur["kind"], "council": cur.get("council"), "finetune": cur.get("finetune"), "models": _gateway_models_in(cur)}
 
 
 def _gw_view(out: dict) -> dict:
@@ -282,6 +282,12 @@ def _guardrails_gate(body: gw_api.GatewayIn, current: Optional[dict] = None) -> 
             raise ToolError(f"Changing the guardrails of '{m.public_name}' needs the 'filters' scope on this key")
 
 
+def _finetune_gate(body: gw_api.GatewayIn, current: Optional[dict] = None) -> None:
+    """Switching prompt/answer capture on, off or changing it needs the `filters` scope: it decides what is stored about users' data."""
+    if json.dumps(body.finetune or None, sort_keys=True) != json.dumps((current or {}).get("finetune") or None, sort_keys=True) and not has_scope("filters"):
+        raise ToolError("Changing the fine-tuning capture of a gateway needs the 'filters' scope on this key")
+
+
 # ------------------------------------------------------------------ gateways
 @tool("list_gateways", "List the gateways (public models, members, strategy, caching, guardrails) with a `revision` each. Hidden internal gateways are not listed.", "read", _obj())
 def list_gateways(a, s):
@@ -299,6 +305,7 @@ def create_gateway(a, s):
     body = _parse(gw_api.GatewayIn, _without(a))
     need_slug(gw_api.slugify(body.slug or body.name))
     _guardrails_gate(body)
+    _finetune_gate(body)
     if _dry(a):
         return _dry_gateway(s, body)
     return _gw_view(gw_api.create_gateway(body, s))
@@ -318,6 +325,7 @@ def update_gateway(a, s):
     if "slug" in patch:
         need_slug(gw_api.slugify(body.slug or gw.slug))
     _guardrails_gate(body, cur)
+    _finetune_gate(body, cur)
     if _dry(a):
         return _dry_gateway(s, body, gw, old)
     return _gw_view(gw_api.update_gateway(gw.id, body, s))

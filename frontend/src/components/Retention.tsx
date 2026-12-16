@@ -10,6 +10,7 @@ const FIELDS: [string, string, string][] = [
   ["audit_retention_days", "Audit log", "auditevent"],
   ["council_retention_days", "Stored council runs", "councilrun"],
   ["mcp_retention_days", "MCP call log", "mcpcalllog"],
+  ["finetune_retention_days", "Fine-tuning datasets (files)", "finetune_files"],
 ];
 const size = (b: number) => (b >= 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.round(b / 1024) + " KB");
 

@@ -154,6 +154,42 @@ normal pipeline, so its routing, failover, slots, caching, guardrails, API-key l
 Typical use: a "research council" of three different providers with a strong chairman, for questions where one model's blind spots matter.
 It costs several model calls per question, so use it where quality matters more than latency.
 
+### Fine-tuning
+The **Fine-tuning** page (sidebar, under LLM) turns the conversations of a gateway into a training dataset. **New fine-tuning** is a three step guide: pick a
+smart gateway, choose what to record, and choose the model that cleans the data up. Nothing is recorded before you finish it, and it is per gateway, so
+other gateways are never affected. Each setup has a **Dataset** tab (counts, downloads, releases, *Clean up now*, *Build a release now*) and a **Settings** tab, and
+can be paused (settings and data stay) or removed (deletes the data too).
+
+It records every message with its role (system, user, assistant, tool), the tool definitions, the model's answer, its thinking (`reasoning_content`) and tool
+calls, plus a small `meta` object (gateway, model, usage, finish reason, sampling parameters). Requests that arrive on the Anthropic or Responses
+API are stored in the same OpenAI chat format. Only successful, complete answers are kept (switchable), cache hits are skipped, guardrail
+redaction is applied first and context compression never alters what is stored. Options: include thinking, how much to record, and a size cap.
+
+Files are written to `<data dir>/finetune/<slug>/YYYY-MM-DD.jsonl` (owner-only permissions). Set `finetune_retention_days` under Settings → Data retention to
+delete old days. This stores prompts and answers in plaintext, so only switch it on where your users agreed to it.
+
+**Automatic quality pipeline.** Optionally a model of one of your gateways curates each day after it closes (UTC), with no review needed from you:
+1. **Free filters.** Only the longest copy of each conversation is kept (agents resend their history every turn), plus: no exact duplicates, no empty or
+   error-only chats, optionally only answers from your strongest upstream models (*teachers*, for distillation).
+2. **Privacy scrub.** Emails, phones, cards, IBANs, SSN/PESEL, API keys, tokens and passwords become placeholders before the judge reads anything and before release.
+3. **Objective signals** (no model): invalid tool arguments or unknown tools, the same call repeated (a loop), the user answering "that's wrong / try again",
+   answers cut off by the length limit, JSON requested but not valid.
+4. **Turn-level judging.** The judge scores every assistant turn (1-5) against your rubric, seeing what the user and tools did afterwards as evidence. A
+   conversation is kept up to its last good turn: the first turn with a signal or a score below the minimum ends it, so one bad answer never rides along.
+5. **Relative cut.** Judges are generous, so the best N% of each day is kept (days with fewer than 20 candidates are not cut).
+
+Kept records go to `curated/`, the rest to `rejected/` with the reason; the raw files are never changed, so you can change the rubric and re-run
+(**Curate now**, verdicts are reused unless the judge or rubric changed). A failed judge call never discards a record: the day is retried hourly.
+
+**Releases.** Every `every_days` days (and on **Build release now**) the curated days are merged into `releases/vN/`: duplicates across days are removed,
+near-identical prompts are capped (`max per similar prompt`, so one repetitive client cannot dominate), and the data is split into `train.jsonl` and `val.jsonl`
+by conversation family (a family is never on both sides). Those two files hold only `messages` and `tools`, the shape trainers expect; `meta.jsonl` has the score,
+source model and cluster of each line, and `manifest.json` the counts, score distribution, token estimate, source models and the settings used. A release is
+only built with at least `min records`. Releases are never overwritten or pruned by the retention setting.
+
+The judge gateway must be a router gateway that does not capture itself, and a per-day call cap bounds the cost. The judge sees your conversations
+(after the scrub), so choose a model you trust with them.
+
 ### MCP Servers and MCP Gateways
 **MCP Servers** connects remote MCP servers (Streamable HTTP, with legacy SSE fallback). An optional **Authorization** field takes just the API
 token (sent as `Authorization: Bearer <token>`; paste a full value such as `Basic …` to use another scheme), and other request headers can be

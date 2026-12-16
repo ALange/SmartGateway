@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from . import audit, config, crypto, proxy, retention, settings_store
 from .bodylimit import BodyLimit
-from .api import accounts as accounts_api, admin_mcp as admin_mcp_api, compression as compression_api, cost as cost_api, mcp_endpoints as mcp_endpoints_api, mcp_gateways as mcp_gateways_api, content_filters as content_filters_api, endpoints, gateways, insights as insights_api, maintenance as maintenance_api, settings as settings_api, stats, stress as stress_api, unified as unified_api
+from .api import accounts as accounts_api, admin_mcp as admin_mcp_api, compression as compression_api, cost as cost_api, mcp_endpoints as mcp_endpoints_api, mcp_gateways as mcp_gateways_api, content_filters as content_filters_api, endpoints, finetune as finetune_api, gateways, insights as insights_api, maintenance as maintenance_api, settings as settings_api, stats, stress as stress_api, unified as unified_api
 from .db import engine, init_db, session
 from .mcp import admin_server as mcp_admin_server, registry as mcp_registry, server as mcp_server
 from .models import AdminSession, Endpoint, McpEndpoint
@@ -48,13 +48,13 @@ async def lifespan(app: FastAPI):
             health.status[e.id] = e.status
         for m in s.exec(select(McpEndpoint)).all():
             mcp_registry.status[m.id] = m.status
-    from . import council, settings_store
+    from . import council, curate, settings_store
     council.sync_models()   # drops the hidden council gateway when no council uses endpoint models
     from .router.cache import cache
     from .router.scheduler import scheduler
     await cache.reconfigure(settings_store.get_all())
     tasks = [asyncio.create_task(health.loop()), asyncio.create_task(health.slot_sync_loop()),
-             asyncio.create_task(scheduler.run_ticker()), asyncio.create_task(retention.loop()), asyncio.create_task(mcp_registry.loop())]
+             asyncio.create_task(scheduler.run_ticker()), asyncio.create_task(retention.loop()), asyncio.create_task(mcp_registry.loop()), asyncio.create_task(curate.loop())]
     from .accounts import limits as plan_limits
     if plan_limits.POLL:   # keep the plan-limit numbers of subscription accounts fresh for the Dashboard and the Endpoints page
         tasks.append(asyncio.create_task(plan_limits.loop()))
@@ -386,6 +386,7 @@ app.include_router(accounts_api.router)
 app.include_router(cost_api.router)
 app.include_router(cost_api.limits_router)
 app.include_router(gateways.router)
+app.include_router(finetune_api.router)
 app.include_router(stats.router)
 app.include_router(maintenance_api.router)
 app.include_router(settings_api.router)

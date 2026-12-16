@@ -13,7 +13,7 @@ from ..db import get_session
 from ..crypto import hash_key
 from ..models import ApiKey, Endpoint, Gateway, GatewayModel, Member, Model, RequestLog
 from ..router.limits import limiter
-from .. import council
+from .. import council, finetune
 from ..unified import HIDDEN_SLUGS, INTERNAL_SLUG
 
 router = APIRouter(prefix="/api")
@@ -61,6 +61,7 @@ class GatewayIn(BaseModel):
     models: list[GatewayModelIn] = []
     kind: str = "router"          # router | council
     council: Optional[dict] = None  # council config (see council.py); for a council, `models` holds just its public model's settings
+    finetune: Optional[dict] = None  # fine-tuning capture config (see finetune.py); None/disabled = off
 
 
 def slugify(s: str) -> str:
@@ -88,9 +89,32 @@ def gw_out(gw: Gateway, s: Session) -> dict:
     return d
 
 
+def validate_finetune(raw: Optional[dict], s: Optional[Session], self_id: Optional[int] = None) -> Optional[dict]:
+    """Normalized fine-tuning config; HTTP 400 when it is invalid or its judge gateway cannot be used."""
+    try:
+        cfg = finetune.normalize(raw)
+    except ValueError as e:
+        raise HTTPException(400, f"Fine-tuning: {e}")
+    cur = (cfg or {}).get("curate")
+    if cur and cur["enabled"] and s is not None:
+        jgw = s.get(Gateway, cur["gateway_id"])
+        if not jgw or jgw.kind != "router" or jgw.slug in HIDDEN_SLUGS:
+            raise HTTPException(400, "Fine-tuning: choose an existing router gateway as the judge")
+        if self_id is not None and jgw.id == self_id:
+            raise HTTPException(400, "Fine-tuning: the judge gateway cannot be the gateway being recorded")
+        if finetune.active(jgw):
+            raise HTTPException(400, "Fine-tuning: the judge gateway is recording a dataset itself; it would record the judge's prompts")
+        names = {n for gm in s.exec(select(GatewayModel).where(GatewayModel.gateway_id == jgw.id, GatewayModel.enabled == True)).all() for n in [gm.public_name, *(gm.aliases or [])]}  # noqa: E712
+        if cur["model"] not in names:
+            raise HTTPException(400, f"Fine-tuning: the judge gateway has no enabled model '{cur['model']}'")
+    return cfg
+
+
 def validate(body: GatewayIn, s: Optional[Session] = None, self_id: Optional[int] = None):
     if body.kind not in ("router", "council"):
         raise HTTPException(400, "kind must be router or council")
+    if body.finetune is not None:
+        body.finetune = validate_finetune(body.finetune, s, self_id)
     if body.kind == "council":
         try:
             body.council = council.normalize(body.council)
@@ -184,7 +208,7 @@ def create_gateway(body: GatewayIn, s: Session = Depends(get_session)):
         raise HTTPException(400, f"Slug '{slug}' already in use")
     gw = Gateway(slug=slug, name=body.name, strategy=body.strategy,
                  queue_timeout=body.queue_timeout, max_retries=body.max_retries,
-                 kind=body.kind, council=body.council if body.kind == "council" else None)
+                 kind=body.kind, council=body.council if body.kind == "council" else None, finetune=body.finetune)
     s.add(gw)
     s.flush()
     apply_models(gw, body, s)
@@ -212,6 +236,8 @@ def update_gateway(gw_id: int, body: GatewayIn, s: Session = Depends(get_session
     gw.slug, gw.name = slug, body.name
     gw.strategy, gw.queue_timeout, gw.max_retries = body.strategy, body.queue_timeout, body.max_retries
     gw.council = body.council if gw.kind == "council" else None
+    if "finetune" in body.model_fields_set:   # the Fine-tuning page owns this setting; a gateway edit that does not mention it leaves it alone
+        gw.finetune = body.finetune
     s.add(gw)
     apply_models(gw, body, s)
     s.commit()

@@ -14,7 +14,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlmodel import select
 
-from . import config, events, settings_store, unified
+from . import config, events, finetune, settings_store, unified
 from .voices import parse_voices as _parse_voices, voice_id as _voice_id
 from .compat import anthropic as anth
 from .compat import responses as resp_api
@@ -566,6 +566,10 @@ async def _route(gw, gm, key, route, body, form_files, headers_in, token, prompt
             body = gres.body
             prompt_est, out_est = estimate_tokens(route, body)
 
+    # fine-tuning capture: the request as the model will see it (guardrail-redacted), before compression can rewrite it
+    ft_cfg = finetune.active(gw) if route == "chat/completions" else None
+    ft_req = finetune.snapshot(body) if ft_cfg else None
+
     # response cache (exact match; streams too if the model opted in; configured per public model). Key uses the original body.
     ckey = None
     plan = cache_plan(gm, route, body, headers_in.get("x-sg-cache", ""), is_stream)
@@ -854,6 +858,13 @@ async def _route(gw, gm, key, route, body, form_files, headers_in, token, prompt
                         "error": rec.error, **base_evt})
         await emit(rec)
 
+    def ft_save(message: Optional[dict], finish: Optional[str], usage: Optional[dict]) -> None:
+        """Hand a finished answer to the dataset writer (a worker thread; failures are logged, never raised)."""
+        if not (ft_cfg and ft_req and isinstance(message, dict)) or resp.status_code != 200:
+            return
+        _spawn(asyncio.to_thread(finetune.capture, gw, ft_cfg, ft_req, message, finish_reason=finish, public_model=gm.public_name,
+                                 upstream_model=c.upstream_id, rid=rid, api=api or "openai", usage=usage))
+
     if not up_stream or resp.status_code >= 400:
         try:
             raw = pre_raw if pre_raw is not None else await resp.aread()
@@ -881,6 +892,9 @@ async def _route(gw, gm, key, route, body, form_files, headers_in, token, prompt
                 if ckey and resp.status_code == 200:  # read rec BEFORE finalize(): committing the log row expires its attributes
                     entry = {**data, META_KEY: {"gen_ms": max(50, int((time.time() - t_send) * 1000)), "origin": "json"}} if isinstance(data, dict) else data
                 await finalize(True)
+                if ft_cfg and isinstance(data, dict) and data.get("choices"):
+                    ch_ = data["choices"][0] or {}
+                    ft_save(ch_.get("message"), ch_.get("finish_reason"), data.get("usage"))
                 if entry is not None:
                     await cache.cache.put(ckey, entry, gm.cache_ttl)
                     out_headers["X-SG-Cache"] = "miss"
@@ -897,6 +911,7 @@ async def _route(gw, gm, key, route, body, form_files, headers_in, token, prompt
         return Response(raw, status_code=resp.status_code, headers=out_headers, media_type=ctype or None)
 
     agg = StreamAggregator(int(cache.cache.settings.get("cache_max_entry_kb", 512)) * 1024) if (ckey and up_stream) else None
+    ft_agg = StreamAggregator(16 * 1024 * 1024) if (ft_cfg and up_stream and resp.status_code == 200) else None
 
     async def gen():
         ok, err_text, chunks, completed = True, None, 0, False
@@ -909,6 +924,8 @@ async def _route(gw, gm, key, route, body, form_files, headers_in, token, prompt
                         obj = json.loads(payload)
                         if agg is not None:
                             agg.feed(obj)
+                        if ft_agg is not None:
+                            ft_agg.feed(obj)
                         ch0 = (obj.get("choices") or [{}])[0] if obj.get("choices") else {}
                         delta = ch0.get("delta") or {}
                         if rec.ttft_ms is None and (delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning")):
@@ -955,7 +972,16 @@ async def _route(gw, gm, key, route, body, form_files, headers_in, token, prompt
             if resp.status_code == 200 and route in CHAT_ROUTES:
                 rec.finish_reason = finish
                 rec.outcome = classify_outcome(finish, n_content, n_reason, has_tools, completed=completed, client_abort=aborted, error=not ok and not aborted)
+            ft_done = None
+            if ft_agg is not None and completed and ok and not (ft_agg.multi_choice or ft_agg.oversize or ft_agg.invalid):
+                try:  # read rec BEFORE finalize(): committing the log row expires its attributes
+                    d_ = ft_agg.result(gm.public_name, {"prompt_tokens": rec.prompt_tokens, "completion_tokens": rec.completion_tokens})
+                    ft_done = (d_["choices"][0]["message"], ft_agg.finish_reason, d_["usage"])
+                except Exception:  # noqa: BLE001
+                    log.exception("could not record the streamed answer for the fine-tuning dataset")
             await asyncio.shield(finalize(ok, err_text))
+            if ft_done is not None:
+                ft_save(*ft_done)
             if entry is not None:
                 _spawn(cache.cache.put(ckey, entry, gm.cache_ttl))
 

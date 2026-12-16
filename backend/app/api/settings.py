@@ -31,6 +31,7 @@ class SettingsIn(BaseModel):
     audit_retention_days: Optional[int] = None
     council_retention_days: Optional[int] = None
     mcp_retention_days: Optional[int] = None
+    finetune_retention_days: Optional[int] = None
     ip_rpm: Optional[int] = None                       # requests/minute per client IP on public gateway URLs; 0 = off, -1 = back to SG_IP_RPM
     admin_mcp_enabled: Optional[bool] = None           # the /mcp-admin server for agents (off by default)
     password_hash_log_n: Optional[int] = None          # 14..16: scrypt cost for the UI-chosen admin password
@@ -42,7 +43,7 @@ class TestIn(BaseModel):
     password: Optional[str] = None  # None = the saved password (only when testing the saved URL), "" = no password
 
 
-RETENTION_KEYS = ("log_retention_days", "compression_retention_days", "stress_retention_days", "audit_retention_days", "council_retention_days", "mcp_retention_days")
+RETENTION_KEYS = ("log_retention_days", "compression_retention_days", "stress_retention_days", "audit_retention_days", "council_retention_days", "mcp_retention_days", "finetune_retention_days")
 
 
 def view() -> dict:

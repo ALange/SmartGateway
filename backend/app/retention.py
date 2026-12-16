@@ -7,7 +7,7 @@ import time
 from sqlalchemy import delete, func, text
 from sqlmodel import select
 
-from . import config, settings_store
+from . import config, finetune, settings_store
 from .db import engine, session
 from .models import AuditEvent, CompressionEvent, CouncilRun, McpCallLog, RequestLog, StressRun
 
@@ -40,6 +40,7 @@ def prune_once(settings: dict | None = None, now: float | None = None) -> dict[s
         days = int(cfg.get(key) or 0)
         if days > 0:
             out[model.__tablename__] = _prune_table(model, col, now - days * 86400)
+    out["finetune_files"] = finetune.prune(int(cfg.get("finetune_retention_days") or 0), now)
     return out
 
 
