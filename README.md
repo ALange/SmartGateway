@@ -19,6 +19,9 @@ context compression and live observability. It also combines remote **MCP server
   tiered small-to-large routing, fallbacks, sticky sessions, retries and circuit breaker.
 - **Council gateways (LLM council).** Ask several models the same question, let them review each other's answers anonymously, and have a
   chairman model write one final answer, all behind a normal chat endpoint any client can use.
+- **Fine-tuning datasets.** Pick a gateway and record its conversations (roles, tools, answers, thinking) in the standard chat format. A
+  model of your choice then cleans the data up every day: duplicates, rubbish and personal data are removed and every answer is scored. You
+  get numbered, ready-to-train releases with train and validation files. See [Fine-tuning](#fine-tuning).
 - **Your names, your rules.** Expose models under your own public names, plus optional extra aliases (`gpt-4o`, `claude-sonnet`, ...)
   so existing clients work unchanged. A unified endpoint serves several gateways from one URL.
 - **MCP Servers and MCP Gateways.** Connect external MCP servers, then publish a curated mix of their tools, resources and prompts as
