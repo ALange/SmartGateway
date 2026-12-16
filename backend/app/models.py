@@ -50,6 +50,7 @@ class Gateway(SQLModel, table=True):
     created_at: float = Field(default_factory=time.time)
     kind: str = "router"  # router | council (see council.py)
     council: Optional[dict] = Field(default=None, sa_column=Column(JSON))
+    finetune: Optional[dict] = Field(default=None, sa_column=Column(JSON))  # fine-tuning dataset capture (see finetune.py); None = off
     anthropic_compat: bool = False  # unused: every gateway speaks both APIs (kept so existing databases stay valid)
 
 

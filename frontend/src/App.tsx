@@ -2,7 +2,7 @@ import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
 import Logo from "./components/Logo";
 import CommandPalette, { PaletteItem } from "./components/CommandPalette";
-import { Activity, Users, LayoutGrid, LogOut, Plus, Search, MessageSquare, Network, Plug, Plug2, Boxes, Minimize2, ListFilter, ScrollText, Settings as SettingsIcon, Wallet } from "lucide-react";
+import { Activity, Users, LayoutGrid, LogOut, Plus, Search, MessageSquare, Network, Plug, Plug2, Boxes, Minimize2, ListFilter, ScrollText, Settings as SettingsIcon, Wallet, GraduationCap } from "lucide-react";
 import Settings from "./pages/Settings";
 import Compression from "./pages/Compression";
 import CostTracking from "./pages/CostTracking";
@@ -25,6 +25,8 @@ import McpEndpoints from "./pages/McpEndpoints";
 import McpGateways from "./pages/McpGateways";
 import McpGatewayEditor from "./pages/McpGatewayEditor";
 import Unified from "./pages/Unified";
+import Finetuning from "./pages/Finetuning";
+import FinetuneEditor from "./pages/FinetuneEditor";
 
 type NavItem = { to: string; label: string; icon: any; end?: boolean; also?: string[] };
 const groups: { title: string; items: NavItem[] }[] = [
@@ -34,7 +36,8 @@ const groups: { title: string; items: NavItem[] }[] = [
   { title: "LLM", items: [
     { to: "/endpoints", label: "Endpoints", icon: Plug },
     { to: "/gateways", label: "Gateways", icon: Network, also: ["/councils", "/unified"] },
-    { to: "/playground", label: "Playground", icon: MessageSquare }] },
+    { to: "/playground", label: "Playground", icon: MessageSquare },
+    { to: "/finetuning", label: "Fine-tuning", icon: GraduationCap }] },
   { title: "MCP", items: [
     { to: "/mcp-endpoints", label: "MCP Servers", icon: Plug2 },
     { to: "/mcp-gateways", label: "MCP Gateways", icon: Boxes }] },
@@ -74,6 +77,7 @@ function useNavDots(): Record<string, string> {
 const quick: PaletteItem[] = [
   { label: "New gateway", to: "/gateways/new", hint: "action", icon: Plus },
   { label: "New council", to: "/councils/new", hint: "action", icon: Plus },
+  { label: "New fine-tuning dataset", to: "/finetuning/new", hint: "action", icon: Plus },
   { label: "New MCP gateway", to: "/mcp-gateways/new", hint: "action", icon: Plus },
   { label: "Unified endpoint", to: "/unified", hint: "Gateways", icon: Network },
   { label: "Audit log", to: "/logs?tab=audit", hint: "Request Log", icon: ScrollText },
@@ -163,6 +167,9 @@ function Shell({ auth, onLogout }: { auth: { auth_required: boolean }; onLogout:
           <Route path="/mcp-gateways/:id/edit" element={<McpGatewayEditor />} />
           <Route path="/live" element={<LiveAll />} />
           <Route path="/playground" element={<Playground />} />
+          <Route path="/finetuning" element={<Finetuning />} />
+          <Route path="/finetuning/new" element={<FinetuneEditor />} />
+          <Route path="/finetuning/:id" element={<FinetuneEditor />} />
           <Route path="/logs" element={<Logs />} />
           <Route path="/compression" element={<Compression />} />
           <Route path="/filters" element={<Filters />} />
