@@ -10,6 +10,8 @@ from ..models import Endpoint, Model
 from .scheduler import scheduler
 
 status: dict[int, str] = {}  # endpoint_id -> online | offline | unknown
+SLOT_SYNC_SECONDS = 2.0
+SLOT_SYNC_QUEUED_SECONDS = 0.25  # re-poll cadence while requests are waiting
 
 
 async def _account_ok(ep_id: int):
@@ -57,8 +59,17 @@ async def loop() -> None:
 
 
 async def slot_sync_loop() -> None:
-    """Poll upstream slot usage so traffic from other clients is taken into account."""
+    """Poll upstream slot usage so traffic from other clients is taken into account.
+
+    Enqueueing a request wakes the loop at once (Scheduler.queue_notify), and while
+    anything is waiting the loop polls every SLOT_SYNC_QUEUED_SECONDS and dispatches
+    the scheduler after each pass; a slot freed by another client is therefore seen
+    in milliseconds instead of after up to SLOT_SYNC_SECONDS.
+    """
     import httpx
+
+    wake = asyncio.Event()
+    scheduler.queue_notify = wake.set
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(3.0, connect=2.0)) as client:
         while True:
@@ -90,4 +101,10 @@ async def slot_sync_loop() -> None:
                     scheduler.stats.external_busy[ids[0]] = max(0, busy - ours)
             except Exception:  # noqa: BLE001
                 pass
-            await asyncio.sleep(2.0)
+            if scheduler.waiters:
+                scheduler.dispatch()
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=SLOT_SYNC_QUEUED_SECONDS if scheduler.waiters else SLOT_SYNC_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+            wake.clear()
