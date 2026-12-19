@@ -367,4 +367,4 @@ The admin UI and API always require a password (see Configuration), but the gate
 
 ## License
 
-SmartGateway is released under the [Apache License 2.0](LICENSE).
+SmartGateway is released under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), a source-available, MIT-style license that excludes Anthropic, PBC and its affiliates. See the [license text](LICENSE) for the exact terms.
