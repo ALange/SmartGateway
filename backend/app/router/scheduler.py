@@ -68,6 +68,9 @@ class Scheduler:
         self.stats = Stats()
         self.breaker = Breaker()
         self.waiters: list[Waiter] = []
+        # Set by the slot-sync loop: wakes it at once when a request starts waiting
+        # so a slot freed by another client is noticed without waiting for the next poll.
+        self.queue_notify: Optional[Callable[[], None]] = None
 
     def forget_model(self, model_id: int, member_ids: list[int]) -> None:
         """Drop runtime state for a model (and its members) that no longer exists."""
@@ -110,6 +113,11 @@ class Scheduler:
         fut = asyncio.get_running_loop().create_future()
         w = Waiter(gateway_id, strategy, key, get_candidates, fut)
         self.waiters.append(w)
+        if self.queue_notify:
+            try:
+                self.queue_notify()
+            except Exception:  # noqa: BLE001
+                pass
         if on_queued:
             on_queued()
         try:

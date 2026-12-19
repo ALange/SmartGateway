@@ -356,6 +356,11 @@ async def discover(base_url: str, api_key: Optional[str], probe: bool = True, pr
                         caps["reasoning"] = "probe"
                     if "tools" not in caps and await probe_tools(client, base, api_key, mid):
                         caps["tools"] = "probe"
+            if "embedding" in caps:
+                # An embedding model is embedding-only: drop heuristics that matched its
+                # name (qwen3-embedding -> reasoning) or the server's chat-template caps
+                # (llama.cpp reports supports_tools for the embedding endpoint too).
+                caps = {"embedding": caps["embedding"]}
             if not (caps.keys() & {"embedding", "tts", "image_gen"}):
                 caps["chat"] = caps.get("chat", "default")
             dm.capabilities = set(caps)

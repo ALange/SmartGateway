@@ -79,6 +79,22 @@ async def test_scheduler_queue_fifo_and_timeout():
     s.release(c)
 
 
+async def test_scheduler_queue_notify_wakes_on_enqueue():
+    s = Scheduler()
+    a = cand(1, limit=1)
+    first = await s.acquire(1, "least_busy", 1, lambda: [a], 1)
+    hits = []
+    s.queue_notify = lambda: hits.append(1)
+    t = asyncio.create_task(s.acquire(1, "least_busy", 1, lambda: [a], 2))
+    await asyncio.sleep(0.01)
+    assert hits == [1] and s.queue_depth() == 1
+    s.release(first)
+    got = await t
+    assert s.stats.inflight(1) == 1
+    s.release(got)
+    assert s.stats.inflight(1) == 0
+
+
 def test_breaker_opens():
     s = Scheduler()
     for _ in range(3):
