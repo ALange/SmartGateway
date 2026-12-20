@@ -9,6 +9,7 @@ from sqlmodel import Session, func, select
 
 from ..db import get_session
 from ..mcp import registry
+from ..mcp import security
 from ..models import McpEndpoint, McpGatewayMember, McpGateway, McpItem
 
 router = APIRouter(prefix="/api")
@@ -104,7 +105,8 @@ def endpoint_items(ep_id: int, s: Session = Depends(get_session)):
     if not s.get(McpEndpoint, ep_id):
         raise HTTPException(404)
     return [{"kind": i.kind, "name": i.name, "title": (i.definition or {}).get("title") or (i.definition or {}).get("name"),
-             "description": (i.definition or {}).get("description")} for i in s.exec(select(McpItem).where(McpItem.endpoint_id == ep_id).order_by(McpItem.kind, McpItem.name)).all()]
+             "description": (i.definition or {}).get("description"), "held": security.pin_enabled() and security.held(i),
+             "flags": i.flags or None} for i in s.exec(select(McpItem).where(McpItem.endpoint_id == ep_id).order_by(McpItem.kind, McpItem.name)).all()]
 
 
 @router.patch("/mcp-endpoints/{ep_id}")

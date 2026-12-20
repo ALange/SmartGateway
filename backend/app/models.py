@@ -230,6 +230,8 @@ class AuditEvent(SQLModel, table=True):
     status: int = 200
     fields: Optional[list] = Field(default=None, sa_column=Column(JSON))
     summary: str = ""
+    prev_hash: str = ""   # tamper-evident chain (only filled while "tamper-evident logs" is on): hash of the previous sealed row
+    row_hash: str = ""
 
 
 class CouncilRun(SQLModel, table=True):
@@ -269,6 +271,14 @@ class McpItem(SQLModel, table=True):
     name: str  # tool/prompt name, resource uri or uri template
     definition: dict = Field(default_factory=dict, sa_column=Column(JSON))
     seen_at: float = Field(default_factory=time.time)
+    # MCP tool pinning (only used while it is switched on, see mcp/security.py)
+    fingerprint: str = ""                                                 # hash of `definition`
+    approved_fp: Optional[str] = None                                     # hash of the definition an admin (or the first scan) accepted
+    flags: Optional[list] = Field(default=None, sa_column=Column(JSON))   # findings of the definition scan: [{rule, severity}]
+    pending: Optional[dict] = Field(default=None, sa_column=Column(JSON))  # a changed definition waiting for approval (the item is held back)
+    pending_fp: Optional[str] = None
+    pending_flags: Optional[list] = Field(default=None, sa_column=Column(JSON))
+    held_at: Optional[float] = None
 
 
 class McpGateway(SQLModel, table=True):
@@ -317,6 +327,8 @@ class McpCallLog(SQLModel, table=True):
     ok: bool = True
     total_ms: int = 0
     error: Optional[str] = None
+    prev_hash: str = ""
+    row_hash: str = ""
 
 
 class AdminSession(SQLModel, table=True):
@@ -354,3 +366,20 @@ class AdminMcpKey(SQLModel, table=True):
     rpm_limit: Optional[int] = 60
     created_at: float = Field(default_factory=time.time)
     last_used: Optional[float] = None
+
+
+class McpSecurityEvent(SQLModel, table=True):
+    """What the MCP security checks did. Rule names and counts only, never the content that was scanned."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    ts: float = Field(default_factory=time.time, index=True)
+    kind: str = Field(default="", index=True)       # definition | drift | response | approval
+    action: str = ""                                # flagged | held | cleared | logged | redacted | blocked | approved
+    severity: str = ""                              # low | medium | high
+    gateway_id: Optional[int] = None
+    endpoint_id: Optional[int] = None
+    name: str = ""                                  # tool / resource / prompt
+    rules: Optional[list] = Field(default=None, sa_column=Column(JSON))
+    detail: str = ""
+    prev_hash: str = ""
+    row_hash: str = ""

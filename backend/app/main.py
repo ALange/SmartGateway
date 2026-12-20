@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from . import audit, config, crypto, proxy, retention, settings_store
 from .bodylimit import BodyLimit
-from .api import accounts as accounts_api, admin_mcp as admin_mcp_api, compression as compression_api, cost as cost_api, mcp_endpoints as mcp_endpoints_api, mcp_gateways as mcp_gateways_api, content_filters as content_filters_api, endpoints, finetune as finetune_api, gateways, insights as insights_api, maintenance as maintenance_api, settings as settings_api, stats, stress as stress_api, unified as unified_api
+from .api import accounts as accounts_api, admin_mcp as admin_mcp_api, compression as compression_api, cost as cost_api, mcp_endpoints as mcp_endpoints_api, mcp_gateways as mcp_gateways_api, mcp_security as mcp_security_api, content_filters as content_filters_api, endpoints, finetune as finetune_api, gateways, insights as insights_api, maintenance as maintenance_api, settings as settings_api, stats, stress as stress_api, unified as unified_api
 from .db import engine, init_db, session
 from .mcp import admin_server as mcp_admin_server, registry as mcp_registry, server as mcp_server
 from .models import AdminSession, Endpoint, McpEndpoint
@@ -387,6 +387,7 @@ app.include_router(cost_api.router)
 app.include_router(cost_api.limits_router)
 app.include_router(gateways.router)
 app.include_router(finetune_api.router)
+app.include_router(mcp_security_api.router)
 app.include_router(stats.router)
 app.include_router(maintenance_api.router)
 app.include_router(settings_api.router)

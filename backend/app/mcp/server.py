@@ -15,11 +15,11 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from sqlmodel import select
 
-from .. import events
+from .. import chain, events
 from ..crypto import hash_key
 from ..db import session
 from ..models import McpApiKey, McpCallLog, McpEndpoint, McpGateway
-from . import registry
+from . import registry, security
 from .client import McpError
 
 router = APIRouter()
@@ -84,8 +84,7 @@ def _over_rpm(key) -> bool:
 def _log(gw_id: int, key, ep_id, method: str, name: str, ok: bool, ms: int, error: Optional[str]):
     def w():
         with session() as s:
-            s.add(McpCallLog(gateway_id=gw_id, key_id=key.id if key else None, endpoint_id=ep_id, method=method, name=name[:200], ok=ok, total_ms=ms, error=(error or None) and error[:300]))
-            s.commit()
+            chain.add(s, McpCallLog(gateway_id=gw_id, key_id=key.id if key else None, endpoint_id=ep_id, method=method, name=name[:200], ok=ok, total_ms=ms, error=(error or None) and error[:300]))
     events.publish({"type": "mcp_call", "gateway_id": gw_id, "endpoint_id": ep_id, "method": method, "name": name, "ok": ok, "total_ms": ms})
     asyncio.get_running_loop().run_in_executor(None, w)
 
@@ -125,6 +124,23 @@ async def _forward(gw, key, method: str, name: str, ep_entry: dict, fn):
     ok = err is None and not (isinstance(result, dict) and result.get("isError"))
     _log(gw.id, key, ep_entry["endpoint_id"], method, name, ok, ms, None if ok else (str(err) if err else "tool returned isError"))
     return result, err
+
+
+async def _guard(gw, entry: dict, name: str, res):
+    """Optional response scanning (off until an admin enables it). -> (result to return, message when the response is blocked)."""
+    cfg = security.config()["response_scan"]
+    if cfg["mode"] == "off" or not isinstance(res, dict):
+        return res, None
+    new, rules = await asyncio.to_thread(security.guard_result, res, cfg)
+    if not rules:
+        return res, None
+    action = {"log": "logged", "redact": "redacted", "block": "blocked"}[cfg["mode"]]
+    sev = "high" if any(r == "secret" or r.startswith("injection") for r in rules) else "medium"
+    ev = {"kind": "response", "action": action, "severity": sev, "endpoint_id": entry.get("endpoint_id"), "name": name[:200], "rules": rules}
+    asyncio.get_running_loop().run_in_executor(None, security.record_events, [ev], gw.id)
+    if cfg["mode"] == "block":
+        return res, "Blocked by SmartGateway MCP security: the response from the upstream server was flagged (" + ", ".join(rules)[:200] + ")"
+    return new, None
 
 
 async def handle(gw: McpGateway, key, msg: dict) -> Optional[dict]:
@@ -174,6 +190,9 @@ async def handle(gw: McpGateway, key, msg: dict) -> Optional[dict]:
             if isinstance(err.data, dict) and "status" in err.data:    # the server could not be reached / answered with an HTTP error
                 return {"jsonrpc": "2.0", "id": id_, "result": _text_result(f"Upstream MCP server error: {msg}")}
             return _rpc_err(id_, code, msg)
+        res, blocked = await _guard(gw, entry, name, res)
+        if blocked:
+            return {"jsonrpc": "2.0", "id": id_, "result": _text_result(blocked)}
         return {"jsonrpc": "2.0", "id": id_, "result": res}
     if method == "resources/read":
         uri = str(params.get("uri") or "")
@@ -183,6 +202,9 @@ async def handle(gw: McpGateway, key, msg: dict) -> Optional[dict]:
         res, err = await _forward(gw, key, method, uri, entry, lambda s: s.read_resource(entry["upstream"]))
         if err is not None:
             return _rpc_err(id_, *public_error(err))
+        res, blocked = await _guard(gw, entry, uri, res)
+        if blocked:
+            return _rpc_err(id_, -32000, blocked)
         for c in res.get("contents") or []:      # report the gateway's uri, not the upstream one
             if isinstance(c, dict):
                 c["uri"] = uri
@@ -195,6 +217,9 @@ async def handle(gw: McpGateway, key, msg: dict) -> Optional[dict]:
         res, err = await _forward(gw, key, method, name, entry, lambda s: s.get_prompt(entry["upstream"], params.get("arguments")))
         if err is not None:
             return _rpc_err(id_, *public_error(err))
+        res, blocked = await _guard(gw, entry, name, res)
+        if blocked:
+            return _rpc_err(id_, -32000, blocked)
         return {"jsonrpc": "2.0", "id": id_, "result": res}
     return _rpc_err(id_, -32601, f"Method not found: {method}")
 
