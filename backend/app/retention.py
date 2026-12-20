@@ -9,7 +9,7 @@ from sqlmodel import select
 
 from . import config, finetune, settings_store
 from .db import engine, session
-from .models import AuditEvent, CompressionEvent, CouncilRun, McpCallLog, RequestLog, StressRun
+from .models import AuditEvent, CompressionEvent, CouncilRun, McpCallLog, McpSecurityEvent, RequestLog, StressRun
 
 log = logging.getLogger("smartgateway.retention")
 BATCH = 5000
@@ -40,6 +40,9 @@ def prune_once(settings: dict | None = None, now: float | None = None) -> dict[s
         days = int(cfg.get(key) or 0)
         if days > 0:
             out[model.__tablename__] = _prune_table(model, col, now - days * 86400)
+    mcp_days = int(cfg.get("mcp_retention_days") or 0)
+    if mcp_days > 0:
+        out[McpSecurityEvent.__tablename__] = _prune_table(McpSecurityEvent, "ts", now - mcp_days * 86400)
     out["finetune_files"] = finetune.prune(int(cfg.get("finetune_retention_days") or 0), now)
     return out
 

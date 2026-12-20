@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api")
 LOG_COLS = ["id", "ts", "gateway_id", "key_id", "public_model", "alias", "api", "endpoint_id", "model_id", "upstream_model", "route", "status", "ok",
             "stream", "cached", "queue_ms", "ttft_ms", "total_ms", "prompt_tokens", "completion_tokens", "attempts", "error",
             "finish_reason", "outcome", "cache_state", "compress_mode", "tokens_saved", "guardrail_action", "output_retries"]
-AUDIT_COLS = ["id", "ts", "actor", "ip", "action", "target_type", "target_id", "method", "path", "status", "fields", "summary"]
+AUDIT_COLS = ["id", "ts", "actor", "ip", "action", "target_type", "target_id", "method", "path", "status", "fields", "summary", "row_hash"]
 
 
 def _stream(rows: Iterator, cols: list[str], fmt: str, name: str) -> StreamingResponse:

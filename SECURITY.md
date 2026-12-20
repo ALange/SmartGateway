@@ -86,6 +86,7 @@ This is the intended security model, so you can tell a bug from a design choice:
 - the optional, **experimental** admin MCP server (`/mcp-admin`, for agents) is off by default, closed until a key exists, uses its own hashed keys with scopes (never the admin
   password) that can be limited to some gateways, never returns secrets, requires a typed confirmation for deletes and a read-before-write revision for gateway
   updates, offers dry runs, keeps Redis settings and credentials out of reach, and audits every change;
+- optional MCP hardening (Settings: MCP Security; tool pinning, response scanning, tamper-evident logs) is off until an admin enables it;
 - the request log never stores prompts or answers. The only content stores are opt-in: council run history and per-gateway fine-tuning capture (plaintext JSONL
   under `<data dir>/finetune`, owner-only permissions, retention setting, and changing it through the admin MCP needs the `filters` scope);
 - the container runs as a non-root user and the Python dependencies are pinned (`backend/requirements.txt`).

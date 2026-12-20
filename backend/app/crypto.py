@@ -1,6 +1,7 @@
 """Encryption of upstream API keys at rest (Fernet), plus helpers for hashing gateway keys."""
 import base64
 import hashlib
+import hmac
 import logging
 import os
 import secrets
@@ -100,3 +101,8 @@ def encrypt_existing(engine) -> int:
 
 def hash_key(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
+
+
+def derive_key(label: str) -> bytes:
+    """A key for one purpose, derived from the instance secret (the log chain uses it, so the DB alone cannot forge it)."""
+    return hmac.new(_load_secret(), label.encode(), hashlib.sha256).digest()

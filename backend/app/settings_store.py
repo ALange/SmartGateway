@@ -33,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "mcp_retention_days": 0,
     "finetune_retention_days": 0,    # fine-tuning capture files older than this are deleted (0 = keep)
     "admin_mcp_enabled": False,      # EXPERIMENTAL optional MCP server (/mcp-admin) that lets agents manage gateways and endpoints; needs its own keys
+    "mcp_security": {},              # optional MCP hardening, all off until an admin switches it on: {pin_tools, response_scan:{mode,sensitivity,checks}, audit_chain}
     "unified_enabled": False,        # expose several gateways as one endpoint (/unified/v1), model name = gateway name
     "unified_keys": [],              # API keys of the unified endpoint: [{id, name, key_hash, prefix, created_at}] (hashed, plaintext shown once)
     "unified_models": [],            # [{"model_id": int, "name": public name}]: upstream models exposed directly (backed by a hidden internal gateway)

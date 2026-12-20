@@ -208,6 +208,23 @@ added; all of them are stored encrypted, never shown again, and used by **Test c
 Not supported: stdio servers, OAuth login flows to upstream servers (use static headers/tokens), sampling, subscriptions and
 `listChanged` notifications.
 
+### MCP security (optional)
+
+**MCP Security** in the sidebar holds three protections for the servers behind your MCP gateways. All of them are **off until an admin
+switches them on**, and nothing changes for existing setups.
+
+- **Tool pinning.** Every tool, resource and prompt is fingerprinted when you accept it. If a server later changes one without you knowing
+  (a "rug pull"), or offers one whose description hides instructions (invisible characters, "do not tell the user", reads of `~/.ssh`, ...),
+  it is held back from your gateways until you approve it on the page, which shows what changed. The first time you switch it on, what your
+  servers offer now becomes the accepted version.
+- **Response scanning.** What an upstream server returns is checked for injected instructions, leaked credentials, tracking links and hidden
+  characters before your client sees it: log only, redact, or block. Start with log only.
+- **Tamper-evident logs.** New entries of the admin audit log, the MCP call log and the security event log are chained with a keyed hash.
+  **Verify** reports an entry that was edited or removed. Cutting off the newest entries cannot be detected, so note the shown head value now
+  and then.
+
+These are heuristics and a safety net, not a guarantee. Only rule names and counts are stored, never the scanned content.
+
 ### Admin MCP server (agent control) - experimental
 
 > **Experimental.** The tool names, arguments and scopes may change between versions. Try it on a test setup before relying on it.

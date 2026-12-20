@@ -3,6 +3,7 @@ import json
 import re
 from typing import Optional
 
+from . import chain
 from .db import session
 from .models import AuditEvent
 
@@ -40,8 +41,7 @@ def record(actor: str, ip: str, action: str, target_type: str = "", target_id: s
            method: str = "", path: str = "", fields: Optional[list] = None, summary: str = "") -> None:
     try:
         with session() as s:
-            s.add(AuditEvent(actor=actor, ip=ip, action=action, target_type=target_type, target_id=str(target_id),
-                             status=status, method=method, path=path, fields=fields or None, summary=summary))
-            s.commit()
+            chain.add(s, AuditEvent(actor=actor, ip=ip, action=action, target_type=target_type, target_id=str(target_id),
+                                    status=status, method=method, path=path, fields=fields or None, summary=summary))
     except Exception:  # noqa: BLE001  (auditing must never break an admin action)
         pass

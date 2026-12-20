@@ -2,7 +2,7 @@ import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
 import Logo from "./components/Logo";
 import CommandPalette, { PaletteItem } from "./components/CommandPalette";
-import { Activity, Users, LayoutGrid, LogOut, Plus, Search, MessageSquare, Network, Plug, Plug2, Boxes, Minimize2, ListFilter, ScrollText, Settings as SettingsIcon, Wallet, GraduationCap } from "lucide-react";
+import { Activity, Users, LayoutGrid, LogOut, Plus, Search, MessageSquare, Network, Plug, Plug2, Boxes, Minimize2, ListFilter, ScrollText, Settings as SettingsIcon, Wallet, GraduationCap, ShieldCheck } from "lucide-react";
 import Settings from "./pages/Settings";
 import Compression from "./pages/Compression";
 import CostTracking from "./pages/CostTracking";
@@ -27,6 +27,7 @@ import McpGatewayEditor from "./pages/McpGatewayEditor";
 import Unified from "./pages/Unified";
 import Finetuning from "./pages/Finetuning";
 import FinetuneEditor from "./pages/FinetuneEditor";
+import McpSecurity from "./pages/McpSecurity";
 
 type NavItem = { to: string; label: string; icon: any; end?: boolean; also?: string[] };
 const groups: { title: string; items: NavItem[] }[] = [
@@ -40,7 +41,8 @@ const groups: { title: string; items: NavItem[] }[] = [
     { to: "/finetuning", label: "Fine-tuning", icon: GraduationCap }] },
   { title: "MCP", items: [
     { to: "/mcp-endpoints", label: "MCP Servers", icon: Plug2 },
-    { to: "/mcp-gateways", label: "MCP Gateways", icon: Boxes }] },
+    { to: "/mcp-gateways", label: "MCP Gateways", icon: Boxes },
+    { to: "/mcp-security", label: "MCP Security", icon: ShieldCheck }] },
   { title: "Insights", items: [
     { to: "/logs", label: "Request Log", icon: ScrollText },
     { to: "/cost", label: "Cost Tracking", icon: Wallet },
@@ -167,6 +169,7 @@ function Shell({ auth, onLogout }: { auth: { auth_required: boolean }; onLogout:
           <Route path="/mcp-gateways/:id/edit" element={<McpGatewayEditor />} />
           <Route path="/live" element={<LiveAll />} />
           <Route path="/playground" element={<Playground />} />
+          <Route path="/mcp-security" element={<McpSecurity />} />
           <Route path="/finetuning" element={<Finetuning />} />
           <Route path="/finetuning/new" element={<FinetuneEditor />} />
           <Route path="/finetuning/:id" element={<FinetuneEditor />} />

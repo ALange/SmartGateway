@@ -11,6 +11,7 @@ from .. import config
 from ..db import session
 from ..models import McpEndpoint, McpGatewayMember, McpItem
 from .. import crypto
+from . import security
 from .client import McpError, McpSession
 
 status: dict[int, str] = {}                      # endpoint_id -> online | offline | unknown
@@ -94,6 +95,7 @@ async def sync_endpoint(ep_id: int) -> tuple[bool, Optional[str]]:
     except Exception as e:  # noqa: BLE001
         found, ok, err = None, False, _msg(e)
         sess._ready = False
+    sec_events: list = []
     with session() as s:
         ep = s.get(McpEndpoint, ep_id)
         if not ep:
@@ -101,6 +103,8 @@ async def sync_endpoint(ep_id: int) -> tuple[bool, Optional[str]]:
         ep.status, ep.last_error, ep.last_checked = ("online" if ok else "offline"), err, time.time()
         if ok:
             ep.server_info, ep.protocol_version = sess.server_info, sess.protocol
+            pin = security.pin_enabled()                  # optional: off until an admin switches tool pinning on
+            others = {n for n in s.exec(select(McpItem.name).where(McpItem.endpoint_id != ep_id, McpItem.kind == "tool")).all()} if pin else None
             for kind in KINDS:
                 items = found.get(kind)
                 if items is None:
@@ -113,13 +117,19 @@ async def sync_endpoint(ep_id: int) -> tuple[bool, Optional[str]]:
                         continue
                     seen.add(name)
                     row = have.get(name) or McpItem(endpoint_id=ep_id, kind=kind, name=name)
-                    row.definition, row.seen_at = d, time.time()
+                    if pin:
+                        sec_events += security.pin(row, d, name not in have, others)
+                    else:
+                        row.definition = d
+                        row.pending = row.pending_fp = row.pending_flags = row.held_at = None    # nothing is held while pinning is off
+                    row.seen_at = time.time()
                     s.add(row)
                 for name, row in have.items():
                     if name not in seen:
                         s.delete(row)
         s.add(ep)
         s.commit()
+    security.record_events(sec_events)
     status[ep_id] = "online" if ok else "offline"
     return ok, err
 
@@ -198,6 +208,7 @@ def catalog(gateway_id: int, enabled_only: bool = True) -> dict:
     """{tools|resources|templates|prompts: [{name (exposed), endpoint_id, endpoint, upstream, prefix, enabled, definition}]}."""
     out: dict = {"tools": [], "resources": [], "templates": [], "prompts": []}
     plural = {"tool": "tools", "resource": "resources", "template": "templates", "prompt": "prompts"}
+    pin = security.pin_enabled()
     with session() as s:
         for m in s.exec(select(McpGatewayMember).where(McpGatewayMember.gateway_id == gateway_id).order_by(McpGatewayMember.id)).all():
             if enabled_only and not m.enabled:
@@ -210,6 +221,9 @@ def catalog(gateway_id: int, enabled_only: bool = True) -> dict:
                 enabled = item_key(it.kind, it.name) in on
                 if enabled_only and not enabled:
                     continue
+                is_held = pin and security.held(it)
+                if enabled_only and is_held:               # a changed or suspicious definition is not served until an admin approves it
+                    continue
                 name = exposed_name(m.prefix, it.kind, it.name)
                 d = dict(it.definition or {})
                 if it.kind == "tool":
@@ -221,7 +235,7 @@ def catalog(gateway_id: int, enabled_only: bool = True) -> dict:
                 else:
                     d["uriTemplate"] = name
                 out[plural[it.kind]].append({"name": name, "endpoint_id": ep.id, "endpoint": ep.name, "upstream": it.name, "prefix": m.prefix,
-                                             "kind": it.kind, "enabled": enabled, "definition": d})
+                                             "kind": it.kind, "enabled": enabled, "held": is_held, "definition": d})
     return out
 
 
