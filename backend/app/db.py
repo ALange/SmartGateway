@@ -58,6 +58,8 @@ def init_db() -> None:
     _migrate_cache_mode()
     _migrate_inline_filters()
     _seed_presets()
+    from . import cfgcache
+    cfgcache.install()
 
 
 def _migrate_legacy_keys() -> None:

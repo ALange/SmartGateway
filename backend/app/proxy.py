@@ -1,5 +1,6 @@
 """OpenAI-compatible gateway surface with smart routing, per-key limits, caching and API compat layers."""
 import asyncio
+import copy
 import hashlib
 import hmac
 import json
@@ -14,7 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlmodel import select
 
-from . import config, events, finetune, settings_store, unified
+from . import cfgcache, config, events, finetune, settings_store, unified
 from .voices import parse_voices as _parse_voices, voice_id as _voice_id
 from .compat import anthropic as anth
 from .compat import responses as resp_api
@@ -151,6 +152,11 @@ def required_tier(prompt_tokens: int, body: dict, soft: set) -> int:
 
 # ---------------------------------------------------------------- data loading
 def load_members(gm_id: int) -> list[Candidate]:
+    """The enabled, usable members of a gateway model. Cached (see cfgcache); callers get their own copies."""
+    return [copy.copy(c) for c in cfgcache.get(("members", gm_id), lambda: _load_members(gm_id))]
+
+
+def _load_members(gm_id: int) -> list[Candidate]:
     out = []
     with session() as s:
         for mem in s.exec(select(Member).where(Member.gateway_model_id == gm_id)).all():
@@ -186,8 +192,23 @@ def _token_from(request: Request) -> str:
 
 
 def authenticate(slug: Optional[str], request: Request, allow_internal: bool = False):
-    """Return (gateway, api_key_row_or_None, error_response_or_None)."""
+    """Return (gateway, api_key_row_or_None, error_response_or_None).
+    A successful lookup is cached (cfgcache) so a request does not hit the database to authenticate; failures never are."""
     token = _token_from(request)
+    ck = ("auth", slug, allow_internal, hash_key(token) if token else "")
+    hit = cfgcache.peek(ck)
+    if hit is None:
+        gw, key, e = _authenticate_db(slug, token, allow_internal)
+        if e is None:
+            cfgcache.put(ck, (gw, key))
+        return gw, key, e
+    gw, key = hit
+    if key is not None and (not key.enabled or (key.expires_at and key.expires_at < time.time())):   # expiry is time-based, so checked on every request
+        return None, None, err(401, "Invalid or missing gateway API key", "invalid_api_key")
+    return gw, key, None
+
+
+def _authenticate_db(slug: Optional[str], token: str, allow_internal: bool):
     with session() as s:
         key = None
         if slug:
@@ -445,10 +466,17 @@ def match_model(gms, wanted: str):
     return None, None
 
 
+def _load_gateway_models(gw_id: int) -> list:
+    with session() as s:
+        rows = s.exec(select(GatewayModel).where(GatewayModel.gateway_id == gw_id)).all()
+        for r in rows:
+            s.expunge(r)
+    return rows
+
+
 async def dispatch(gw: Gateway, key, route: str, body: dict, form_files, headers_in, via: Optional[str] = None, api: Optional[str] = None):
     """Route one parsed request. Returns a FastAPI Response (JSON or streaming)."""
-    with session() as s:
-        every = s.exec(select(GatewayModel).where(GatewayModel.gateway_id == gw.id)).all()
+    every = cfgcache.get(("gms", gw.id), lambda: _load_gateway_models(gw.id))
     gms = [g for g in every if g.enabled]
     if not every:
         return err(404, "Gateway has no models configured", "not_found")

@@ -17,15 +17,24 @@ MAX_MINUTES = 7 * 1440
 RECHECK_EVERY = 30   # seconds between re-validating the session of an open websocket
 
 
+def _live_static(s: Session) -> tuple:
+    """The parts of the snapshot that only change when an admin edits something (cached: the dashboard polls this every second)."""
+    return ([(m.id, m.max_slots) for m in s.exec(select(Model)).all()],
+            [(e.id, e.status) for e in s.exec(select(Endpoint)).all()],
+            [g.id for g in s.exec(select(Gateway)).all()])
+
+
 def live_snapshot(s: Session) -> dict:
+    from .. import cfgcache
     st = scheduler.stats
+    mods, eps_, gws = cfgcache.get("live_static", lambda: _live_static(s))
     models = {}
-    for m in s.exec(select(Model)).all():
-        models[m.id] = {"in_flight": st.inflight(m.id), "external": st.external_busy.get(m.id, 0), "max_slots": m.max_slots,
-                        "ewma_ms": int(st.ewma_latency.get(m.id, 0) * 1000),
-                        "breaker": scheduler.breaker.state(m.id)}
-    eps = {e.id: {"status": health.status.get(e.id, e.status)} for e in s.exec(select(Endpoint)).all()}
-    qd = {g.id: scheduler.queue_depth(g.id) for g in s.exec(select(Gateway)).all()}
+    for mid, max_slots in mods:
+        models[mid] = {"in_flight": st.inflight(mid), "external": st.external_busy.get(mid, 0), "max_slots": max_slots,
+                       "ewma_ms": int(st.ewma_latency.get(mid, 0) * 1000),
+                       "breaker": scheduler.breaker.state(mid)}
+    eps = {eid: {"status": health.status.get(eid, status)} for eid, status in eps_}
+    qd = {gid: scheduler.queue_depth(gid) for gid in gws}
     return {"models": models, "endpoints": eps, "queue": qd, "ts": time.time()}
 
 
