@@ -192,6 +192,42 @@ def _council_gate(s: Session, body) -> None:
                 raise ToolError("A council role needs a valid gateway_id")
 
 
+def _scoped_upstream_ids(s: Session) -> tuple[set, set]:
+    """(model ids, MCP endpoint ids) already used by the gateways this key may manage."""
+    gws = {g.id for g in s.exec(select(Gateway)).all() if g.slug not in HIDDEN_SLUGS and gateway_ok(g.slug)}
+    gms = [gm.id for gm in s.exec(select(GatewayModel)).all() if gm.gateway_id in gws]
+    models = {m.model_id for m in s.exec(select(Member)).all() if m.gateway_model_id in gms}
+    mgws = {g.id for g in s.exec(select(McpGateway)).all() if gateway_ok(g.slug)}
+    eps = {m.endpoint_id for m in s.exec(select(McpGatewayMember)).all() if m.gateway_id in mgws}
+    return models, eps
+
+
+def _upstream_gate(s: Session, body) -> None:
+    """Upstream models and MCP endpoints are global and carry the operator's stored credentials. A gateway-limited key may only reuse the ones its own
+    gateways already use; adding a new upstream to a team's gateway is an admin decision (an unlimited key)."""
+    if _patterns() is None:
+        return
+    models, _ = _scoped_upstream_ids(s)
+    wanted = {m.model_id for gm in body.models for m in gm.members}
+    c = body.council or {}
+    for r in [*(c.get("councillors") or []), *([c["chairman"]] if c.get("chairman") else []), *(c["reviewers"] if isinstance(c.get("reviewers"), list) else [])]:
+        if isinstance(r, dict) and r.get("model_id") not in (None, ""):
+            try:
+                wanted.add(int(r["model_id"]))
+            except (TypeError, ValueError):
+                raise ToolError("A council role needs a valid model_id")
+    if wanted - models:
+        raise ToolError("A key limited to specific gateways can only use models its gateways already use. Ask an admin to add a new model to the gateway.")
+
+
+def _mcp_upstream_gate(s: Session, body) -> None:
+    if _patterns() is None:
+        return
+    _, eps = _scoped_upstream_ids(s)
+    if {m.endpoint_id for m in body.members} - eps:
+        raise ToolError("A key limited to specific gateways can only use MCP endpoints its MCP gateways already use. Ask an admin to add a new endpoint to the gateway.")
+
+
 def _mcp_gateway(s: Session, gw_id: int) -> McpGateway:
     gw = s.get(McpGateway, gw_id)
     if not gw:
@@ -326,6 +362,7 @@ def create_gateway(a, s):
     body = _parse(gw_api.GatewayIn, _without(a))
     need_slug(gw_api.slugify(body.slug or body.name))
     _council_gate(s, body)
+    _upstream_gate(s, body)
     _guardrails_gate(body)
     _finetune_gate(body)
     if _dry(a):
@@ -347,6 +384,7 @@ def update_gateway(a, s):
     if "slug" in patch:
         need_slug(gw_api.slugify(body.slug or gw.slug))
     _council_gate(s, body)
+    _upstream_gate(s, body)
     _guardrails_gate(body, cur)
     _finetune_gate(body, cur)
     if _dry(a):
@@ -574,6 +612,7 @@ def _dry_mcp_gateway(s: Session, body: mgw_api.GatewayIn, gw: Optional[McpGatewa
 def create_mcp_gateway(a, s):
     body = _parse(mgw_api.GatewayIn, _without(a))
     need_slug(mgw_api.slugify(body.slug or body.name))
+    _mcp_upstream_gate(s, body)
     if _dry(a):
         return _dry_mcp_gateway(s, body)
     return _mgw_view(mgw_api.create_gateway(body, s))
@@ -589,6 +628,7 @@ def update_mcp_gateway(a, s):
     body = _parse(mgw_api.GatewayIn, {**base, **_without(a, "id")})
     if "slug" in a:
         need_slug(mgw_api.slugify(body.slug or gw.slug))
+    _mcp_upstream_gate(s, body)
     if _dry(a):
         return _dry_mcp_gateway(s, body, gw, mgw_api.GatewayIn(**base))
     return _mgw_view(mgw_api.update_gateway(gw.id, body, s))

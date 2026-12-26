@@ -242,8 +242,8 @@ Settings → Security → *Agent control*, then create a key. Without a key nobo
   `delete`). `logs` is separate from `read`, so an agent can manage configuration without seeing traffic. `test` runs real requests, so it uses upstream quota.
   `settings` covers cache, retention and the per-IP limit (never Redis or credentials); `filters` covers the content filter library, and changing a model's guardrails
   through `update_gateway` needs it too, so protection cannot be weakened with plain `write`.
-- Guard rails for agents: a key can be **limited to some gateways** (slugs or patterns like `team-*`; it then cannot use global tools such as settings, the unified
-  endpoint or the audit log); write and delete tools for gateways accept **`dry_run`** to preview the change; `update_gateway` and `update_mcp_gateway` need the
+- Guard rails for agents: a key can be **limited to some gateways** (slugs or patterns like `team-*`; it then cannot use global tools such as settings, model and MCP endpoints, the unified
+  endpoint or the audit log, and its gateways can only use models and MCP endpoints they already use, so an admin adds any new upstream); write and delete tools for gateways accept **`dry_run`** to preview the change; `update_gateway` and `update_mcp_gateway` need the
   **`if_revision`** from the last read, so a change made in the UI meanwhile is never overwritten.
 - Secrets are never returned (upstream API keys and MCP header values are write-only), the internal unified/council gateways and the admin settings are out of reach, and
   every change is written to the audit log as `mcp-admin:<key name>` (field names only).

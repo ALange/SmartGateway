@@ -438,17 +438,20 @@ def test_limited_key_and_mcp_gateways(client, enabled, monkeypatch):
     admin = make_key(client, ("read", "write", "delete", "keys", "logs"))["key"]
     lim = make_key(client, ("read", "write", "delete", "keys", "logs"), allowed_gateways=["tm-*"])["key"]
     ep = call(client, admin, "add_mcp_endpoint", name=uniq("mep"), url="http://alpha.test/mcp")[1]
+    err, text = call(client, lim, "create_mcp_gateway", name="m", slug=uniq("tm"), members=[{"endpoint_id": ep["id"]}])
+    assert err is True and "already use" in text                       # a limited key cannot bring in a new upstream: an admin seeds it first
+    seed = call(client, admin, "create_mcp_gateway", name="s", slug=uniq("tm-seed"), members=[{"endpoint_id": ep["id"]}])[1]
     mine = call(client, lim, "create_mcp_gateway", name="m", slug=uniq("tm"), members=[{"endpoint_id": ep["id"]}])[1]
     other = call(client, admin, "create_mcp_gateway", name="o", slug=uniq("zz"), members=[{"endpoint_id": ep["id"]}])[1]
     assert call(client, lim, "create_mcp_gateway", name="x", slug="zz-new", members=[{"endpoint_id": ep["id"]}])[0] is True
-    assert [g["slug"] for g in call(client, lim, "list_mcp_gateways")[1]] == [mine["slug"]]
+    assert {g["slug"] for g in call(client, lim, "list_mcp_gateways")[1]} == {seed["slug"], mine["slug"]}
     for name, args in (("get_mcp_gateway", {"id": other["id"]}), ("list_mcp_gateway_keys", {"gateway_id": other["id"]}), ("list_mcp_calls", {"gateway_id": other["id"]}),
                        ("create_mcp_gateway_key", {"gateway_id": other["id"], "name": "k"}), ("delete_mcp_gateway", {"id": other["id"], "confirm": other["slug"]})):
         assert "may not use" in call(client, lim, name, **args)[1], name
     k = call(client, admin, "create_mcp_gateway_key", gateway_id=other["id"], name="foreign")[1]
     assert call(client, lim, "update_mcp_gateway_key", key_id=k["id"], name="x")[0] is True and call(client, lim, "delete_mcp_gateway_key", key_id=k["id"], confirm="foreign")[0] is True
     assert call(client, lim, "list_mcp_calls", gateway_id=mine["id"])[0] is False
-    for g in (mine, other):
+    for g in (mine, other, seed):
         call(client, admin, "delete_mcp_gateway", id=g["id"], confirm=g["slug"])
     call(client, admin, "delete_mcp_endpoint", id=ep["id"], confirm=ep["name"])
 
@@ -680,3 +683,22 @@ def test_changing_an_address_never_forwards_a_stored_secret(client, enabled, mon
     err, text = call(client, key, "update_mcp_endpoint", id=mep["id"], url="http://beta.test/mcp", headers={"Authorization": ""})
     assert err is True and "saved" in text
     assert call(client, key, "update_mcp_endpoint", id=mep["id"], url="http://beta.test/mcp", headers={"Authorization": "Bearer new"})[0] is False
+
+
+def test_limited_key_can_only_reuse_upstreams_its_gateways_already_use(client, enabled, monkeypatch):
+    admin = make_key(client, ("read", "write", "delete", "keys", "logs"))["key"]
+    ep, mid, a, b = setup_two_gateways(client, monkeypatch, admin)
+    ep2 = call(client, admin, "add_endpoint", name=uniq("ep2"), base_url="http://up-r2/v1", probe=False)[1]
+    foreign = ep2["models"][0]["id"]                                         # a model no team-a gateway uses
+    lim = make_key(client, ("read", "write", "delete"), allowed_gateways=["team-a-*"])["key"]
+    mk = lambda slug, m: call(client, lim, "create_gateway", name=slug, slug=slug, models=[{"public_name": "m", "members": [{"model_id": m}]}])  # noqa: E731
+    assert mk(uniq("team-a-ok"), mid)[0] is False                            # already used by team-a's gateway
+    for bad in (foreign, 999999):
+        err, text = mk(uniq("team-a-x"), bad)
+        assert err is True and "already use" in text, bad                    # new, or even non-existent: the same answer
+    err, text = call(client, lim, "update_gateway", id=a["id"], if_revision=a["revision"], models=[{"public_name": "m", "members": [{"model_id": mid}, {"model_id": foreign}]}])
+    assert err is True and "already use" in text
+    council = {"councillors": [{"model_id": foreign}, {"model_id": mid}], "chairman": {"model_id": mid}}
+    err, text = call(client, lim, "create_gateway", name="c", slug=uniq("team-a-c"), kind="council", council=council, models=[{"public_name": "senate", "members": []}])
+    assert err is True and "already use" in text
+    assert call(client, admin, "create_gateway", name="adm", slug=uniq("team-a-adm"), models=[{"public_name": "m", "members": [{"model_id": foreign}]}])[0] is False   # an admin may
