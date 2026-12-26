@@ -1,6 +1,7 @@
 import os
 from contextlib import contextmanager
 
+from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine
 
 from . import config
@@ -8,8 +9,21 @@ from . import config
 os.makedirs(config.DATA_DIR, exist_ok=True)
 engine = create_engine(
     f"sqlite:///{os.path.join(config.DATA_DIR, 'smartgateway.db')}",
-    connect_args={"check_same_thread": False},
+    connect_args={"check_same_thread": False, "timeout": 15},
 )
+
+
+@event.listens_for(engine, "connect")
+def _sqlite_pragmas(dbapi_conn, _record) -> None:
+    """WAL lets readers run while a write is in progress; NORMAL syncs at checkpoints, not on every commit
+    (a power cut can lose the last commits but never corrupts the file)."""
+    cur = dbapi_conn.cursor()
+    try:
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA synchronous=NORMAL")
+        cur.execute("PRAGMA busy_timeout=15000")
+    finally:
+        cur.close()
 
 
 def _migrate() -> None:
