@@ -100,6 +100,12 @@ def _need(a: dict, key: str, typ=int):
     return v
 
 
+def _origin(url: str) -> tuple:
+    from urllib.parse import urlsplit
+    u = urlsplit(str(url).strip())
+    return (u.scheme.lower(), (u.hostname or "").lower(), u.port or {"http": 80, "https": 443}.get(u.scheme.lower()))
+
+
 def _confirm(a: dict, expected: str):
     if str(a.get("confirm", "")).strip() != str(expected):
         raise ToolError(f"Deletion not confirmed: pass confirm='{expected}' to delete this item")
@@ -169,6 +175,21 @@ def _visible_gateway(s: Session, gw_id: int) -> Gateway:
         raise ToolError(f"Gateway {gw_id} not found")
     need_slug(gw.slug)
     return gw
+
+
+def _council_gate(s: Session, body) -> None:
+    """A council calls the gateways named in its roles without any API key of theirs, so a gateway-limited key may only name gateways it may use itself."""
+    if _patterns() is None or not getattr(body, "council", None):
+        return
+    c = body.council
+    roles = [*(c.get("councillors") or []), *([c["chairman"]] if c.get("chairman") else []),
+             *(c["reviewers"] if isinstance(c.get("reviewers"), list) else [])]
+    for r in roles:
+        if isinstance(r, dict) and r.get("gateway_id") not in (None, ""):
+            try:
+                _visible_gateway(s, int(r["gateway_id"]))
+            except (TypeError, ValueError):
+                raise ToolError("A council role needs a valid gateway_id")
 
 
 def _mcp_gateway(s: Session, gw_id: int) -> McpGateway:
@@ -304,6 +325,7 @@ def get_gateway(a, s):
 def create_gateway(a, s):
     body = _parse(gw_api.GatewayIn, _without(a))
     need_slug(gw_api.slugify(body.slug or body.name))
+    _council_gate(s, body)
     _guardrails_gate(body)
     _finetune_gate(body)
     if _dry(a):
@@ -324,6 +346,7 @@ def update_gateway(a, s):
     body = _parse(gw_api.GatewayIn, {**base, **patch})
     if "slug" in patch:
         need_slug(gw_api.slugify(body.slug or gw.slug))
+    _council_gate(s, body)
     _guardrails_gate(body, cur)
     _finetune_gate(body, cur)
     if _dry(a):
@@ -384,11 +407,13 @@ def delete_gateway_key(a, s):
 # ------------------------------------------------------------------ model endpoints
 @tool("list_endpoints", "List the model endpoints (upstream servers) with their discovered models, capabilities and status. API keys are never shown (only whether one is set).", "read", _obj())
 def list_endpoints(a, s):
+    need_global("Model endpoints")
     return [_ep_view(e) for e in ep_api.list_endpoints(s)]
 
 
 @tool("get_endpoint", "Read one model endpoint with its models.", "read", _obj({"id": INT}, ["id"]))
 def get_endpoint(a, s):
+    need_global("Model endpoints")
     ep = s.get(Endpoint, _need(a, "id"))
     if not ep:
         raise ToolError("Endpoint not found")
@@ -397,27 +422,34 @@ def get_endpoint(a, s):
 
 @tool("add_endpoint", "Add a model endpoint (OpenAI-compatible server) and discover its models. The api_key is write-only.", "write", _props(ep_api.EndpointIn), True, target="endpoints")
 async def add_endpoint(a, s):
+    need_global("Model endpoints")
     return _ep_view(await ep_api.add_endpoint(_parse(ep_api.EndpointIn, a), s))
 
 
 @tool("update_endpoint", "Rename an endpoint or change its URL / API key (the key is write-only; send an empty string to clear it). Optional `if_revision` guards against a change made meanwhile.", "write",
       _props(ep_api.EndpointPatch, {"id": INT, "if_revision": REV}, ["id"]), True, target="endpoints")
 def update_endpoint(a, s):
+    need_global("Model endpoints")
     ep = s.get(Endpoint, _need(a, "id"))
     if not ep:
         raise ToolError("Endpoint not found")
     _check_rev(a, _ep_view(ep_api.ep_out(ep, s))["revision"], required=False)
+    if ep.api_key and a.get("base_url") and "api_key" not in a and _origin(a["base_url"]) != _origin(ep.base_url):
+        raise ToolError("Changing the address of an endpoint that has a stored API key needs the key sent again (api_key; an empty string clears it), "
+                        "so the stored key is never sent to a new server by accident")
     return _ep_view(ep_api.patch_endpoint(ep.id, _parse(ep_api.EndpointPatch, _without(a, "id")), s))
 
 
 @tool("rescan_endpoint", "Ask the endpoint for its models again and refresh capabilities.", "write", _obj({"id": INT, "probe": {"type": "boolean"}}, ["id"]), True, target="endpoints")
 async def rescan_endpoint(a, s):
+    need_global("Model endpoints")
     return _ep_view(await ep_api.rescan(_need(a, "id"), a.get("probe", True) is not False, s))
 
 
 @tool("delete_endpoint", "Delete a model endpoint and its models (removes them from any gateway). `confirm` must equal the endpoint's name.", "delete",
       _obj({"id": INT, "confirm": CONFIRM}, ["id", "confirm"]), True, True, "endpoints", dry=True)
 def delete_endpoint(a, s):
+    need_global("Model endpoints")
     ep = s.get(Endpoint, _need(a, "id"))
     if not ep:
         raise ToolError("Endpoint not found")
@@ -433,6 +465,7 @@ def delete_endpoint(a, s):
 @tool("update_model", "Change one discovered model: capabilities, max concurrent slots or enabled. Optional `if_revision` (the model's revision from get_endpoint).", "write",
       _props(ep_api.ModelPatch, {"model_id": INT, "if_revision": REV}, ["model_id"]), True, target="models", dry=True)
 def update_model(a, s):
+    need_global("Models")
     m = s.get(Model, _need(a, "model_id"))
     if not m:
         raise ToolError("Model not found")
@@ -448,17 +481,20 @@ def update_model(a, s):
 
 @tool("refresh_voices", "Ask a text-to-speech model's upstream for its voice list again.", "write", _obj({"model_id": INT}, ["model_id"]), True, target="models")
 async def refresh_voices(a, s):
+    need_global("Models")
     return await ep_api.refresh_voices(_need(a, "model_id"), s)
 
 
 # ------------------------------------------------------------------ MCP endpoints
 @tool("list_mcp_endpoints", "List the MCP endpoints (external MCP servers the gateway connects to). Header values are never shown.", "read", _obj())
 def list_mcp_endpoints(a, s):
+    need_global("MCP endpoints")
     return [_mep_view(e) for e in mep_api.list_endpoints(s)]
 
 
 @tool("get_mcp_endpoint", "Read one MCP endpoint including the tools / resources / prompts it offers.", "read", _obj({"id": INT}, ["id"]))
 def get_mcp_endpoint(a, s):
+    need_global("MCP endpoints")
     i = _need(a, "id")
     return {**_mep_view(mep_api.get_endpoint(i, s)), "items": mep_api.endpoint_items(i, s)}
 
@@ -466,25 +502,33 @@ def get_mcp_endpoint(a, s):
 @tool("add_mcp_endpoint", "Connect an external MCP server (url, transport auto|http|sse, optional headers such as Authorization; header values are write-only).", "write",
       _props(mep_api.EndpointIn), True, target="mcp-endpoints")
 async def add_mcp_endpoint(a, s):
+    need_global("MCP endpoints")
     return _mep_view(await mep_api.create_endpoint(_parse(mep_api.EndpointIn, a), s))
 
 
 @tool("update_mcp_endpoint", "Change an MCP endpoint (name, url, transport, headers). Omitted headers are removed; an empty value keeps the saved value of that header. Optional `if_revision`.", "write",
       _props(mep_api.EndpointPatch, {"id": INT, "if_revision": REV}, ["id"]), True, target="mcp-endpoints")
 async def update_mcp_endpoint(a, s):
+    need_global("MCP endpoints")
     i = _need(a, "id")
     _check_rev(a, _mep_view(mep_api.get_endpoint(i, s))["revision"], required=False)
+    cur = s.get(McpEndpoint, i)
+    if cur and a.get("url") and _origin(a["url"]) != _origin(cur.url) and any(v == "" for v in (a.get("headers") or {}).values()):
+        raise ToolError("Changing the address of an MCP endpoint cannot keep its saved header values (an empty value keeps the saved one): "
+                        "send each header value again, or leave the header out to remove it, so saved credentials are never sent to a new server")
     return _mep_view(await mep_api.update_endpoint(i, _parse(mep_api.EndpointPatch, _without(a, "id")), s))
 
 
 @tool("rescan_mcp_endpoint", "Reconnect to an MCP endpoint and refresh its tools, resources and prompts.", "write", _obj({"id": INT}, ["id"]), True, target="mcp-endpoints")
 async def rescan_mcp_endpoint(a, s):
+    need_global("MCP endpoints")
     return _mep_view(await mep_api.rescan_endpoint(_need(a, "id"), s))
 
 
 @tool("delete_mcp_endpoint", "Delete an MCP endpoint. `confirm` must equal its name. One used by MCP gateways needs force=true.", "delete",
       _obj({"id": INT, "confirm": CONFIRM, "force": {"type": "boolean"}}, ["id", "confirm"]), True, True, "mcp-endpoints", dry=True)
 async def delete_mcp_endpoint(a, s):
+    need_global("MCP endpoints")
     ep = s.get(McpEndpoint, _need(a, "id"))
     if not ep:
         raise ToolError("MCP endpoint not found")
@@ -690,14 +734,14 @@ def _clean_err(text) -> Optional[str]:
 def get_overview(a, s):
     key = current_key.get()
     eps = []
-    for e in ep_api.list_endpoints(s):
+    for e in (ep_api.list_endpoints(s) if _patterns() is None else []):   # endpoints are global: a gateway-limited key does not see them
         eps.append({"id": e["id"], "name": e["name"], "status": e.get("status"), "last_error": _clean_err(e.get("last_error")),
                     "models": [{"id": m["id"], "upstream_id": m["upstream_id"], "capabilities": m["capabilities"], "enabled": m["enabled"]} for m in e["models"]]})
     gws = [{"id": g["id"], "slug": g["slug"], "name": g["name"], "kind": g["kind"], "strategy": g["strategy"], "has_keys": g["has_keys"], "revision": g["revision"],
             "models": [{"public_name": m["public_name"], "aliases": m.get("aliases") or [], "members": len(m["members"]), "enabled": m["enabled"]} for m in g["models"]]}
            for g in list_gateways({}, s)]
     out = {"version": config.VERSION, "endpoints": eps, "gateways": gws,
-           "mcp": {"endpoints": [{"id": e["id"], "name": e["name"], "status": e.get("status")} for e in mep_api.list_endpoints(s)],
+           "mcp": {"endpoints": [{"id": e["id"], "name": e["name"], "status": e.get("status")} for e in (mep_api.list_endpoints(s) if _patterns() is None else [])],
                    "gateways": [{"id": g["id"], "slug": g["slug"], "name": g["name"]} for g in list_mcp_gateways({}, s)]},
            "this_key": {"name": key.name if key else None, "scopes": list(key.scopes or []) if key else [], "allowed_gateways": _patterns()}}
     if _patterns() is None:
@@ -828,6 +872,7 @@ async def test_gateway(a, s):
 @tool("test_endpoint", "Check that a model endpoint answers (GET /models) and refresh its online/offline status. No model is called, no quota used.", "test",
       _obj({"id": INT}, ["id"]), True, target="tests")
 async def test_endpoint(a, s):
+    need_global("Model endpoints")
     i = _need(a, "id")
     if not s.get(Endpoint, i):
         raise ToolError("Endpoint not found")
@@ -840,6 +885,7 @@ async def test_endpoint(a, s):
 @tool("test_mcp_endpoint", "Connect to an MCP endpoint, list what it offers and close the connection (nothing is called or saved).", "test",
       _obj({"id": INT}, ["id"]), True, target="tests")
 async def test_mcp_endpoint(a, s):
+    need_global("MCP endpoints")
     ep = s.get(McpEndpoint, _need(a, "id"))
     if not ep:
         raise ToolError("MCP endpoint not found")

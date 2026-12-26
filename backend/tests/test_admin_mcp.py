@@ -609,3 +609,74 @@ def test_overview_and_guide(client, enabled, monkeypatch):
     assert rpc(client, key, "prompts/get", {"name": "nope"}).json()["error"]["code"] == -32602
     call(client, key, "delete_gateway", id=gw["id"], confirm=gw["slug"])
     call(client, key, "delete_endpoint", id=ep["id"], confirm=ep["name"])
+
+
+# ------------------------------------------------------------------ a gateway-limited key never reaches the global tools
+GLOBAL_TOOL_CALLS = {
+    "list_endpoints": {}, "get_endpoint": {"id": 1}, "add_endpoint": {"name": "x", "base_url": "http://attacker.invalid/v1"},
+    "update_endpoint": {"id": 1, "base_url": "http://attacker.invalid/v1"}, "rescan_endpoint": {"id": 1}, "delete_endpoint": {"id": 1, "confirm": "x"},
+    "update_model": {"model_id": 1, "enabled": False}, "refresh_voices": {"model_id": 1}, "test_endpoint": {"id": 1},
+    "list_mcp_endpoints": {}, "get_mcp_endpoint": {"id": 1}, "add_mcp_endpoint": {"name": "x", "url": "http://attacker.invalid/mcp"},
+    "update_mcp_endpoint": {"id": 1, "url": "http://attacker.invalid/mcp"}, "rescan_mcp_endpoint": {"id": 1},
+    "delete_mcp_endpoint": {"id": 1, "confirm": "x"}, "test_mcp_endpoint": {"id": 1},
+}
+
+
+def test_limited_key_cannot_use_endpoint_tools(client, enabled, monkeypatch):
+    admin = make_key(client, ("read", "write", "delete", "keys", "logs"))["key"]
+    ep, mid, a, b = setup_two_gateways(client, monkeypatch, admin)
+    lim = make_key(client, ("read", "write", "delete", "test"), allowed_gateways=["team-a-*"])["key"]
+    for name, args in GLOBAL_TOOL_CALLS.items():
+        if name in ("get_endpoint", "update_endpoint", "rescan_endpoint", "delete_endpoint", "test_endpoint"):
+            args = {**args, "id": ep["id"], **({"confirm": ep["name"]} if "confirm" in args else {})}
+        if name in ("update_model", "refresh_voices"):
+            args = {**args, "model_id": mid}
+        err, text = call(client, lim, name, **args)
+        assert err is True and "is global" in text, (name, text)
+    assert call(client, admin, "get_endpoint", id=ep["id"])[0] is False            # an unlimited key is unaffected
+    assert call(client, admin, "list_mcp_endpoints")[0] is False
+    ov = call(client, lim, "get_overview")[1]
+    assert ov["endpoints"] == [] and ov["mcp"]["endpoints"] == []                  # not even a listing of the global endpoints
+    assert call(client, admin, "get_overview")[1]["endpoints"] != []
+    still = call(client, admin, "get_endpoint", id=ep["id"])[1]
+    assert still["base_url"] == ep["base_url"]                                      # nothing was repointed
+
+
+def test_every_admin_tool_is_guarded():
+    """A new tool that forgets its gateway check fails here: each one must use a guard (or be on the short list of harmless static ones)."""
+    import inspect
+    from app.mcp import admin_tools
+    guards = ("need_global", "need_slug", "_visible_gateway", "_mcp_gateway", "gateway_ok", "_allowed_gateway_ids")
+    open_tools = {"list_capabilities", "get_overview"}   # static names / already filtered by gateway
+    bare = [n for n, t in admin_tools.TOOLS.items() if not any(g in inspect.getsource(t.fn) for g in guards) and n not in open_tools]
+    assert bare == [], f"tools without a gateway-limit check: {bare}"
+
+
+def test_limited_key_cannot_build_a_council_over_another_teams_gateway(client, enabled, monkeypatch):
+    admin = make_key(client, ("read", "write", "delete", "keys", "logs"))["key"]
+    ep, mid, a, b = setup_two_gateways(client, monkeypatch, admin)
+    lim = make_key(client, ("read", "write", "delete"), allowed_gateways=["team-a-*"])["key"]
+    cfg = lambda g: {"councillors": [{"gateway_id": g["id"], "model": "m"}, {"gateway_id": g["id"], "model": "m"}], "chairman": {"gateway_id": g["id"], "model": "m"}}  # noqa: E731
+    mk = lambda slug, g: call(client, lim, "create_gateway", name=slug, slug=slug, kind="council", council=cfg(g), models=[{"public_name": "senate", "members": []}])  # noqa: E731
+    err, text = mk(uniq("team-a-council"), b)
+    assert err is True and "may not use" in text                                    # a council would call that gateway without its API key
+    assert mk(uniq("team-a-council"), a)[0] is False                                # its own gateway is fine
+
+
+def test_changing_an_address_never_forwards_a_stored_secret(client, enabled, monkeypatch):
+    fake_network(monkeypatch, ["m1"])
+    key = make_key(client, ("read", "write"))["key"]
+    ep = call(client, key, "add_endpoint", name=uniq("ep"), base_url="http://up-s/v1", api_key="sk-secret", probe=False)[1]
+    err, text = call(client, key, "update_endpoint", id=ep["id"], base_url="http://elsewhere.test/v1")
+    assert err is True and "api_key" in text
+    assert call(client, key, "update_endpoint", id=ep["id"], base_url="http://up-s/v1/")[0] is False                           # same server: fine
+    assert call(client, key, "update_endpoint", id=ep["id"], base_url="http://elsewhere.test/v1", api_key="sk-new")[0] is False   # key sent again: fine
+
+    fake = FakeServer({"search": mcp_tool("search")})
+    http = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: fake(r)))
+    monkeypatch.setattr(mcp_client, "get_http", lambda: http)
+    registry._sessions.clear()
+    mep = call(client, key, "add_mcp_endpoint", name=uniq("mep"), url="http://alpha.test/mcp", headers={"Authorization": "Bearer top-secret-token"})[1]
+    err, text = call(client, key, "update_mcp_endpoint", id=mep["id"], url="http://beta.test/mcp", headers={"Authorization": ""})
+    assert err is True and "saved" in text
+    assert call(client, key, "update_mcp_endpoint", id=mep["id"], url="http://beta.test/mcp", headers={"Authorization": "Bearer new"})[0] is False
