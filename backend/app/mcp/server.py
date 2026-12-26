@@ -15,7 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from sqlmodel import select
 
-from .. import chain, events
+from .. import authlimit, chain, events
 from ..crypto import hash_key
 from ..db import session
 from ..models import McpApiKey, McpCallLog, McpEndpoint, McpGateway
@@ -52,9 +52,16 @@ def authenticate(slug: str, request: Request):
         if not keys:
             return gw, None, None
         tok = _token(request)
-        key = next((k for k in keys if tok and k.key_hash == hash_key(tok)), None)
+        th = hash_key(tok) if tok else ""
+        ip = request.client.host if request.client else "?"
+        if tok and authlimit.blocked(ip, th):
+            return None, None, _http_err(429, "Too many invalid API keys from this address, try again in a few minutes", {"Retry-After": "60"})
+        key = next((k for k in keys if tok and k.key_hash == th), None)
         if key is None or not key.enabled or (key.expires_at and key.expires_at < time.time()):
+            if tok:
+                authlimit.fail(ip)
             return None, None, _http_err(401, "A valid API key is required", {"WWW-Authenticate": 'Bearer realm="smartgateway"'})
+        authlimit.good(ip, th)
         key.last_used = time.time()
         s.add(key)
         s.commit()

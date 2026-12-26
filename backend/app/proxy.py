@@ -15,7 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlmodel import select
 
-from . import cfgcache, config, events, finetune, settings_store, unified
+from . import authlimit, cfgcache, config, events, finetune, settings_store, unified
 from .voices import parse_voices as _parse_voices, voice_id as _voice_id
 from .compat import anthropic as anth
 from .compat import responses as resp_api
@@ -195,16 +195,26 @@ def authenticate(slug: Optional[str], request: Request, allow_internal: bool = F
     """Return (gateway, api_key_row_or_None, error_response_or_None).
     A successful lookup is cached (cfgcache) so a request does not hit the database to authenticate; failures never are."""
     token = _token_from(request)
-    ck = ("auth", slug, allow_internal, hash_key(token) if token else "")
+    th = hash_key(token) if token else ""
+    ip = request.client.host if request.client else "?"
+    if token and authlimit.blocked(ip, th):   # too many wrong keys from this address: do not even look this one up
+        return None, None, err(429, "Too many invalid API keys from this address, try again in a few minutes", "rate_limit_exceeded", {"Retry-After": "60"})
+    ck = ("auth", slug, allow_internal, th)
     hit = cfgcache.peek(ck)
     if hit is None:
         gw, key, e = _authenticate_db(slug, token, allow_internal)
         if e is None:
             cfgcache.put(ck, (gw, key))
+            if key is not None:
+                authlimit.good(ip, th)
+        elif token and e.status_code == 401:
+            authlimit.fail(ip)
         return gw, key, e
     gw, key = hit
     if key is not None and (not key.enabled or (key.expires_at and key.expires_at < time.time())):   # expiry is time-based, so checked on every request
         return None, None, err(401, "Invalid or missing gateway API key", "invalid_api_key")
+    if key is not None:
+        authlimit.good(ip, th)
     return gw, key, None
 
 

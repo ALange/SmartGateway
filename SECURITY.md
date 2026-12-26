@@ -82,7 +82,7 @@ This is the intended security model, so you can tell a bug from a design choice:
 - the management API **fails closed**: without `SG_ADMIN_PASSWORD` a random password is generated; open access needs an explicit opt-in;
 - gateway and MCP API keys are stored only as hashes and shown once; upstream API keys and MCP headers are encrypted at rest
   (back up `secret.key` / `SG_SECRET_KEY` with the database);
-- failed logins are rate-limited, request bodies are size-limited, and public error messages on the gateway endpoints are generic;
+- failed logins and repeated wrong gateway or MCP API keys are rate-limited, state-changing management API calls started by a page on another origin (even another port on the same host) are refused, request bodies are size-limited, and public error messages on the gateway endpoints are generic;
 - the optional, **experimental** admin MCP server (`/mcp-admin`, for agents) is off by default, closed until a key exists, uses its own hashed keys with scopes (never the admin
   password) that can be limited to some gateways, never returns secrets, requires a typed confirmation for deletes and a read-before-write revision for gateway
   updates, offers dry runs, keeps Redis settings and credentials out of reach, and audits every change;

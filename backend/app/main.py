@@ -212,9 +212,26 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' 
 CORS_ORIGINS = [o.strip() for o in os.environ.get("SG_CORS_ORIGINS", "").split(",") if o.strip()]
 
 
+def cross_site(headers) -> bool:
+    """True when a browser says this request was started by another site or another origin (another port on the same host counts).
+    Sec-Fetch-Site is sent by every current browser and does not depend on the Host header (reverse proxies); Origin vs Host is the fallback.
+    Requests with neither header are not from a browser page (curl, scripts) and are left alone."""
+    sfs = headers.get("sec-fetch-site")
+    if sfs:
+        return sfs.lower() not in ("same-origin", "none")
+    origin = headers.get("origin")
+    if origin:
+        from urllib.parse import urlsplit
+        return urlsplit(origin).netloc.lower() != (headers.get("host") or "").lower()
+    return False
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
     p = request.url.path
+    # the admin API is driven by a cookie, which a browser attaches to requests started by other pages on the same host too: refuse those changes
+    if p.startswith("/api/") and request.method in ("POST", "PUT", "PATCH", "DELETE") and not request.headers.get("authorization") and cross_site(request.headers):
+        return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
     is_gateway = p.startswith(("/gw/", "/v1/", "/unified/", "/mcp/", "/mcp-admin"))
     if is_gateway and ip_rpm() and request.method != "OPTIONS" and _ip_limited(request.client.host if request.client else "?"):
         return JSONResponse({"error": {"message": "Too many requests from this address", "type": "rate_limit_exceeded", "code": 429}}, status_code=429, headers={"Retry-After": "30"})
