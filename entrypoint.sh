@@ -11,6 +11,6 @@ EXTRA="$EXTRA --proxy-headers --forwarded-allow-ips ${SG_FORWARDED_ALLOW_IPS:-12
 # Older volumes are owned by root, so fix ownership once while still root, then drop privileges.
 if [ "$(id -u)" = "0" ]; then
   chown -R sg:sg "${SG_DATA_DIR:-/data}" 2>/dev/null
-  exec setpriv --reuid=sg --regid=sg --init-groups uvicorn app.main:app --host 0.0.0.0 --port 8080 --no-access-log $EXTRA
+  exec setpriv --reuid=sg --regid=sg --init-groups uvicorn app.main:app --host "${SG_HOST:-0.0.0.0}" --port "${SG_PORT:-8080}" --no-access-log $EXTRA
 fi
-exec uvicorn app.main:app --host 0.0.0.0 --port 8080 --no-access-log $EXTRA
+exec uvicorn app.main:app --host "${SG_HOST:-0.0.0.0}" --port "${SG_PORT:-8080}" --no-access-log $EXTRA
