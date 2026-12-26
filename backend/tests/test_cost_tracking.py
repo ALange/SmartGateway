@@ -24,8 +24,16 @@ def ts(y, mo, d, h, mi=0):
     return datetime(y, mo, d, h, mi, tzinfo=timezone.utc).timestamp()
 
 
-MON = (2026, 11, 23)     # a Monday
-SAT = (2026, 11, 28)
+def _last_week():
+    """A Monday and the Saturday after it, 7-13 days ago. They move with the clock so the rows stay inside the 30-day window the tests query."""
+    from datetime import timedelta
+    mon = (datetime.now(timezone.utc) - timedelta(days=7)).date()
+    mon -= timedelta(days=mon.weekday())
+    sat = mon + timedelta(days=5)
+    return (mon.year, mon.month, mon.day), (sat.year, sat.month, sat.day)
+
+
+MON, SAT = _last_week()
 
 
 class M:   # a stand-in for a Model row
